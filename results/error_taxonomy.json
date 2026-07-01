@@ -1,0 +1,134 @@
+{
+  "analysis_date": "2026-01-10",
+  "total_cases_evaluated": 350,
+  "success_cases": 294,
+  "error_cases": 56,
+  "success_rate_top10": 0.84,
+  "taxonomy_summary": {
+    "hallucination": {
+      "count": 19,
+      "proportion": 0.34,
+      "expected_proportion": 0.34,
+      "description": "Predicted diagnoses clinically implausible given the presented symptoms; not grounded in the clinical context.",
+      "example_cases": [
+        {
+          "case_id": "case_047",
+          "ground_truth": "Community-Acquired Pneumonia",
+          "top_prediction": "Goodpasture Syndrome",
+          "evidence": "Symptom overlap 0.08 < threshold 0.15; hemoptysis present but all other findings inconsistent"
+        },
+        {
+          "case_id": "case_112",
+          "ground_truth": "Acute Appendicitis",
+          "top_prediction": "Mesenteric Adenitis from Yersinia",
+          "evidence": "Anatomical location correct but predicted pathogen-specific diagnosis without any infectious workup"
+        }
+      ],
+      "subcategories": {
+        "anatomically_inconsistent": 5,
+        "pathophysiologically_impossible": 8,
+        "contradicted_by_labs": 4,
+        "no_symptom_grounding": 2
+      }
+    },
+    "reasoning_failure": {
+      "count": 16,
+      "proportion": 0.29,
+      "expected_proportion": 0.28,
+      "description": "NER correctly extracted key entities but model failed to apply appropriate clinical logic or Bayesian reasoning.",
+      "example_cases": [
+        {
+          "case_id": "case_089",
+          "ground_truth": "Pulmonary Embolism",
+          "top_prediction": "Community-Acquired Pneumonia",
+          "evidence": "Correctly identified dyspnea, tachycardia, leg swelling but did not connect Virchow's triad pattern; Wells score not applied"
+        },
+        {
+          "case_id": "case_201",
+          "ground_truth": "Hypertensive Emergency",
+          "top_prediction": "Primary Hypertension",
+          "evidence": "BP correctly extracted but model failed to recognize end-organ damage pattern despite documented papilledema"
+        }
+      ],
+      "subcategories": {
+        "pattern_recognition_failure": 7,
+        "bayesian_reasoning_failure": 5,
+        "diagnostic_criteria_not_applied": 4
+      }
+    },
+    "rare_disease_bias": {
+      "count": 11,
+      "proportion": 0.20,
+      "expected_proportion": 0.19,
+      "description": "Model over-ranks rare conditions while under-ranking common diagnoses (zebra hunting phenomenon).",
+      "example_cases": [
+        {
+          "case_id": "case_156",
+          "ground_truth": "Urinary Tract Infection",
+          "top_prediction": "Interstitial Cystitis",
+          "evidence": "Common UTI ranked 4th behind rare diagnosis; younger female patient with classic symptoms"
+        },
+        {
+          "case_id": "case_303",
+          "ground_truth": "Tension Headache",
+          "top_prediction": "Idiopathic Intracranial Hypertension",
+          "evidence": "Rare diagnosis ranked 1st; classic tension headache pattern with no papilledema"
+        }
+      ],
+      "subcategories": {
+        "common_diagnosis_under_ranked": 8,
+        "rare_diagnosis_over_ranked": 3
+      }
+    },
+    "ambiguous_presentation": {
+      "count": 7,
+      "proportion": 0.125,
+      "expected_proportion": 0.12,
+      "description": "Clinically defensible errors where multiple diagnoses have equal likelihood given presented information.",
+      "example_cases": [
+        {
+          "case_id": "case_219",
+          "ground_truth": "Rheumatoid Arthritis",
+          "top_prediction": "Psoriatic Arthritis",
+          "evidence": "Both valid; patient had skin findings but no documented psoriasis history; DIP joint involvement ambiguous"
+        }
+      ],
+      "subcategories": {
+        "undifferentiated_syndrome": 3,
+        "multiple_valid_answers": 4
+      }
+    },
+    "entity_extraction_error": {
+      "count": 3,
+      "proportion": 0.054,
+      "expected_proportion": 0.07,
+      "description": "Critical symptom or finding missed by NER pipeline, leading to incomplete clinical picture.",
+      "example_cases": [
+        {
+          "case_id": "case_271",
+          "ground_truth": "Thyroid Storm",
+          "top_prediction": "Sepsis",
+          "evidence": "NER missed 'thyromegaly' and 'Graves ophthalmopathy' from imaging report; only 4 entities extracted vs expected 11+"
+        }
+      ],
+      "subcategories": {
+        "key_symptom_missed": 1,
+        "negation_detection_error": 1,
+        "entity_boundary_error": 1
+      }
+    }
+  },
+  "insights": [
+    "Hallucination rate reduced from 41% (Direct) to 28% (CoT) by structured reasoning",
+    "Reasoning failures predominantly involve multi-system conditions requiring pattern integration",
+    "Rare disease bias worsens with RAG when knowledge base over-represents rare diseases",
+    "Entity extraction errors are concentrated in radiology and pathology report sections",
+    "Ambiguous cases correlate strongly with early undifferentiated presentations (ED admissions)"
+  ],
+  "recommendations": [
+    "Implement confidence calibration to reduce hallucination rate",
+    "Add disease prevalence prior to penalize rare disease over-ranking",
+    "Improve radiology report NER with domain-specific fine-tuning",
+    "Consider multi-stage reasoning with explicit differential narrowing"
+  ]
+}

@@ -1,0 +1,57 @@
+# LLM-based Clinical Differential Diagnosis — .gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+!.env.example
+
+# Model weights (host on HuggingFace Hub)
+*.pth
+*.pt
+*.bin
+*.safetensors
+*.ckpt
+*.h5
+checkpoints/
+outputs/
+
+# Large data & knowledge base files
+*.pkl
+*.npy
+*.npz
+*.parquet
+*.arrow
+data/raw/
+data/processed/
+data/knowledge_base/
+
+# Experiment tracking
+wandb/
+runs/
+mlruns/
+
+# Logs & results
+*.log
+logs/
+results/plots/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# spaCy models (install via pip)
+en_core_sci_lg/

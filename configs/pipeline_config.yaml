@@ -1,0 +1,103 @@
+# Pipeline Configuration
+pipeline:
+  name: "clinical_differential_diagnosis"
+  version: "1.0.0"
+  mode: "cot"               # Options: "cot" | "direct"
+  use_rag: true
+  use_pubmedbert_ner: true
+  use_scispacy_ner: true
+  ensemble_ner: true
+
+paths:
+  raw_data: "data/raw/"
+  processed_data: "data/processed/"
+  knowledge_base: "data/knowledge_base/"
+  faiss_index: "data/knowledge_base/faiss_index/"
+  results: "results/"
+  logs: "logs/"
+
+preprocessing:
+  max_tokens: 2048
+  min_tokens: 20
+  sections:
+    - "chief_complaint"
+    - "history_of_present_illness"
+    - "past_medical_history"
+    - "medications"
+    - "physical_exam"
+    - "labs"
+    - "imaging"
+  negation_window: 5          # tokens around negation trigger
+  abbreviation_expansion: true
+  lowercase: true
+  remove_phi: true             # de-identification
+
+ner:
+  scispacy:
+    model: "en_core_sci_lg"
+    entity_types:
+      - "DISEASE"
+      - "CHEMICAL"
+      - "SYMPTOM"
+      - "PROCEDURE"
+    confidence_threshold: 0.75
+    linker: "umls"
+    linker_threshold: 0.85
+  pubmedbert:
+    model: "microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract"
+    max_length: 512
+    stride: 128
+    label_map:
+      O: 0
+      B-DISEASE: 1
+      I-DISEASE: 2
+      B-SYMPTOM: 3
+      I-SYMPTOM: 4
+      B-DRUG: 5
+      I-DRUG: 6
+      B-LAB: 7
+      I-LAB: 8
+    confidence_threshold: 0.80
+    batch_size: 16
+  fusion:
+    strategy: "union_with_priority"  # pubmedbert takes priority on overlap
+    iou_threshold: 0.5
+
+retrieval:
+  embedding_model: "pritamdeka/S-PubMedBert-MS-MARCO"
+  embedding_dim: 768
+  index_type: "IndexFlatIP"   # cosine similarity via inner product on L2-normed vecs
+  top_k: 5
+  max_context_tokens: 512
+  disease_kb_path: "data/knowledge_base/disease_descriptions.jsonl"
+
+diagnosis:
+  model: "meta-llama/Meta-Llama-3.1-8B-Instruct"
+  quantization: "4bit"        # bitsandbytes NF4
+  device: "cuda"
+  max_new_tokens: 1024
+  temperature: 0.1
+  top_p: 0.9
+  do_sample: true
+  top_k_diagnoses: 10         # number of ranked diagnoses to generate
+  cot:
+    max_reasoning_steps: 5
+    step_prefix: "Step"
+  direct:
+    prompt_style: "zero_shot"
+
+evaluation:
+  top_k_values: [1, 3, 5, 10]
+  metrics:
+    - "top_k_accuracy"
+    - "mrr"
+    - "ndcg"
+  ndcg_k: 10
+  error_taxonomy:
+    enabled: true
+    categories:
+      - "hallucination"
+      - "reasoning_failure"
+      - "rare_disease_bias"
+      - "ambiguous_presentation"
+      - "entity_extraction_error"

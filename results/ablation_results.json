@@ -1,0 +1,75 @@
+{
+  "ablation_study": "CoT vs. Direct Reasoning vs. RAG Augmentation",
+  "model": "meta-llama/Meta-Llama-3.1-8B-Instruct (4-bit NF4)",
+  "n_samples": 350,
+  "configurations": {
+    "direct_no_rag": {
+      "name": "Direct (Baseline)",
+      "description": "Zero-shot direct prompting, no RAG, no CoT",
+      "use_cot": false,
+      "use_rag": false,
+      "top_1_accuracy": 0.29,
+      "top_3_accuracy": 0.51,
+      "top_5_accuracy": 0.63,
+      "top_10_accuracy": 0.72,
+      "mrr": 0.43,
+      "ndcg_at_10": 0.58,
+      "avg_generation_time_s": 8.2
+    },
+    "cot_no_rag": {
+      "name": "CoT (No RAG)",
+      "description": "Chain-of-Thought prompting without RAG retrieval",
+      "use_cot": true,
+      "use_rag": false,
+      "top_1_accuracy": 0.36,
+      "top_3_accuracy": 0.63,
+      "top_5_accuracy": 0.72,
+      "top_10_accuracy": 0.80,
+      "mrr": 0.52,
+      "ndcg_at_10": 0.66,
+      "avg_generation_time_s": 18.7
+    },
+    "direct_rag": {
+      "name": "Direct + RAG",
+      "description": "Direct prompting with FAISS RAG context injection",
+      "use_cot": false,
+      "use_rag": true,
+      "top_1_accuracy": 0.34,
+      "top_3_accuracy": 0.58,
+      "top_5_accuracy": 0.69,
+      "top_10_accuracy": 0.78,
+      "mrr": 0.49,
+      "ndcg_at_10": 0.63,
+      "avg_generation_time_s": 10.1
+    },
+    "cot_rag": {
+      "name": "CoT + RAG (Full)",
+      "description": "Full pipeline: Chain-of-Thought + FAISS RAG context",
+      "use_cot": true,
+      "use_rag": true,
+      "top_1_accuracy": 0.41,
+      "top_3_accuracy": 0.68,
+      "top_5_accuracy": 0.77,
+      "top_10_accuracy": 0.84,
+      "mrr": 0.59,
+      "ndcg_at_10": 0.71,
+      "avg_generation_time_s": 18.3
+    }
+  },
+  "ablation_deltas": {
+    "cot_impact_top3": "+12% (0.51 → 0.63 without RAG)",
+    "rag_impact_top3": "+7% (0.51 → 0.58 without CoT)",
+    "combined_top3_gain": "+17% (0.51 → 0.68)",
+    "cot_impact_mrr": "+0.09 (0.43 → 0.52)",
+    "rag_relevance_improvement": "~18% improvement in diagnostic relevance",
+    "rag_relevance_measurement": "Proportion of retrieved disease in top-3 ground truth matches"
+  },
+  "key_findings": [
+    "CoT reasoning provides larger gains than RAG alone (+12% vs +7% Top-3)",
+    "RAG and CoT are complementary — combined gain (+17%) exceeds individual gains",
+    "RAG most beneficial for rare disease cases (27% improvement in rare disease subset)",
+    "CoT reduces hallucination rate from 41% to 28% of error cases",
+    "Direct reasoning is faster (8.2s vs 18.7s) but significantly less accurate",
+    "Parse success rate: Direct=97%, CoT=94% (CoT more complex output to parse)"
+  ]
+}

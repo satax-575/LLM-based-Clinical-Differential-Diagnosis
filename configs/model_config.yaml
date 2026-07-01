@@ -1,0 +1,59 @@
+# Model Configuration
+models:
+  pubmedbert_ner:
+    base_model: "microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract"
+    finetuned_checkpoint: null      # set after fine-tuning
+    architecture: "BertForTokenClassification"
+    hidden_size: 768
+    num_attention_heads: 12
+    num_hidden_layers: 12
+    num_labels: 9                   # O + 4 entity types × BIO
+    dropout: 0.1
+    use_crf: true                   # BERT-CRF head
+    training:
+      learning_rate: 2.0e-5
+      weight_decay: 0.01
+      warmup_steps: 200
+      num_epochs: 5
+      batch_size: 16
+      gradient_accumulation_steps: 2
+      max_grad_norm: 1.0
+      evaluation_strategy: "epoch"
+      save_best_metric: "f1"
+      datasets:
+        - "i2b2_2010"
+        - "BC5CDR"
+        - "NCBI-Disease"
+
+  llama:
+    model_id: "meta-llama/Meta-Llama-3.1-8B-Instruct"
+    quantization:
+      load_in_4bit: true
+      bnb_4bit_quant_type: "nf4"
+      bnb_4bit_use_double_quant: true
+      bnb_4bit_compute_dtype: "bfloat16"
+    generation:
+      max_new_tokens: 1024
+      temperature: 0.1
+      top_p: 0.9
+      top_k: 50
+      repetition_penalty: 1.1
+      do_sample: true
+    tokenizer:
+      padding_side: "left"
+      truncation_side: "right"
+      max_length: 4096
+
+  embedding:
+    model_id: "pritamdeka/S-PubMedBert-MS-MARCO"
+    normalize_embeddings: true
+    batch_size: 64
+    max_seq_length: 512
+    pooling_mode: "mean"
+
+hardware:
+  device: "cuda"
+  dtype: "bfloat16"
+  compile: false                    # torch.compile (experimental)
+  dataloader_num_workers: 4
+  pin_memory: true

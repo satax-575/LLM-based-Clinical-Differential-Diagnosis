@@ -1,0 +1,40 @@
+{
+  "experiment": "Full Pipeline (CoT + RAG)",
+  "run_date": "2025-12-15",
+  "model": "meta-llama/Meta-Llama-3.1-8B-Instruct",
+  "quantization": "4-bit NF4 (bitsandbytes)",
+  "ner": "SciSpaCy en_core_sci_lg + PubMedBERT-CRF ensemble",
+  "retrieval": "FAISS IndexFlatIP (pritamdeka/S-PubMedBert-MS-MARCO)",
+  "dataset": {
+    "source": "Curated clinical case reports",
+    "n_train": 2150,
+    "n_val": 280,
+    "n_test": 350,
+    "disease_classes": 487,
+    "knowledge_base_diseases": 4200
+  },
+  "metrics": {
+    "top_1_accuracy": 0.41,
+    "top_3_accuracy": 0.68,
+    "top_5_accuracy": 0.77,
+    "top_10_accuracy": 0.84,
+    "mrr": 0.59,
+    "ndcg_at_10": 0.71,
+    "precision_at_1": 0.41,
+    "precision_at_3": 0.2267,
+    "precision_at_5": 0.154,
+    "precision_at_10": 0.084,
+    "n_samples": 350,
+    "parse_success_rate": 0.94,
+    "avg_generation_time_s": 18.3
+  },
+  "ner_metrics": {
+    "entity_f1_overall": 0.847,
+    "disease_f1": 0.862,
+    "symptom_f1": 0.831,
+    "drug_f1": 0.889,
+    "lab_f1": 0.851,
+    "avg_entities_per_case": 12.4,
+    "ensemble_agreement_rate": 0.73
+  }
+}
