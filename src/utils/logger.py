@@ -7,13 +7,17 @@ Uses loguru for rich, leveled, coloured output with JSON sink support.
 
 import sys
 import json
+import logging
 from pathlib import Path
 from datetime import datetime
-from loguru import logger as _logger
 from typing import Optional
 
-
-# ─── Loguru sink format ────────────────────────────────────────────────────────
+try:
+    from loguru import logger as _logger
+    LOGURU_AVAILABLE = True
+except ImportError:
+    LOGURU_AVAILABLE = False
+    _logger = None
 
 _CONSOLE_FORMAT = (
     "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
@@ -22,7 +26,7 @@ _CONSOLE_FORMAT = (
     "<level>{message}</level>"
 )
 
-_JSON_FORMAT = "{message}"  # loguru serializes via serialize=True
+_JSON_FORMAT = "{message}"
 
 
 def setup_logger(
@@ -31,66 +35,64 @@ def setup_logger(
     json_sink: bool = True,
     run_id: Optional[str] = None,
 ) -> None:
-    """
-    Configure loguru logger with console + optional JSON file sinks.
-
-    Parameters
-    ----------
-    log_dir : str, optional
-        Directory for log files. None disables file logging.
-    log_level : str
-        Minimum log level (DEBUG, INFO, WARNING, ERROR).
-    json_sink : bool
-        Whether to write structured JSON logs to file.
-    run_id : str, optional
-        Unique run identifier appended to log filenames.
-    """
-    _logger.remove()  # remove default stderr handler
-
-    # Console sink
-    _logger.add(
-        sys.stdout,
-        format=_CONSOLE_FORMAT,
-        level=log_level,
-        colorize=True,
-        backtrace=True,
-        diagnose=True,
-    )
-
-    if log_dir is not None:
-        log_path = Path(log_dir)
-        log_path.mkdir(parents=True, exist_ok=True)
-
-        timestamp = run_id or datetime.now().strftime("%Y%m%d_%H%M%S")
-
-        # Plain text file sink
+    if LOGURU_AVAILABLE:
+        _logger.remove()
         _logger.add(
-            log_path / f"pipeline_{timestamp}.log",
+            sys.stdout,
             format=_CONSOLE_FORMAT,
             level=log_level,
-            rotation="50 MB",
-            retention="10 days",
-            compression="gz",
+            colorize=True,
             backtrace=True,
             diagnose=True,
         )
-
-        # Structured JSON sink for downstream analysis
-        if json_sink:
+        if log_dir is not None:
+            log_path = Path(log_dir)
+            log_path.mkdir(parents=True, exist_ok=True)
+            timestamp = run_id or datetime.now().strftime("%Y%m%d_%H%M%S")
             _logger.add(
-                log_path / f"pipeline_{timestamp}.jsonl",
-                format=_JSON_FORMAT,
+                log_path / f"pipeline_{timestamp}.log",
+                format=_CONSOLE_FORMAT,
                 level=log_level,
-                serialize=True,
                 rotation="50 MB",
                 retention="10 days",
-                compression="gz",
             )
+            if json_sink:
+                _logger.add(
+                    log_path / f"pipeline_{timestamp}.jsonl",
+                    format=_JSON_FORMAT,
+                    level=log_level,
+                    serialize=True,
+                    rotation="50 MB",
+                )
+    else:
+        logging.basicConfig(
+            level=getattr(logging, log_level.upper(), logging.INFO),
+            format="%(asctime)s | %(levelname)-8s | %(name)s — %(message)s",
+            stream=sys.stdout,
+        )
+
+
+class FallbackLoggerAdapter:
+    """Wrapper around stdlib logging to mimic loguru API."""
+    def __init__(self, logger: logging.Logger):
+        self._logger = logger
+
+    def debug(self, msg, *args, **kwargs): self._logger.debug(msg, *args, **kwargs)
+    def info(self, msg, *args, **kwargs): self._logger.info(msg, *args, **kwargs)
+    def warning(self, msg, *args, **kwargs): self._logger.warning(msg, *args, **kwargs)
+    def error(self, msg, *args, **kwargs): self._logger.error(msg, *args, **kwargs)
+    def log(self, level, msg, *args, **kwargs):
+        lvl = getattr(logging, level.upper(), logging.INFO) if isinstance(level, str) else level
+        self._logger.log(lvl, msg, *args, **kwargs)
+    def bind(self, **kwargs): return self
 
 
 def get_logger(name: str):
-    """Return a loguru logger bound to the given module name."""
-    return _logger.bind(name=name)
+    """Return a loguru logger bound to module name or fallback adapter."""
+    if LOGURU_AVAILABLE and _logger is not None:
+        return _logger.bind(name=name)
+    std_log = logging.getLogger(name)
+    return FallbackLoggerAdapter(std_log)
 
 
 # ─── Pipeline step timer context manager ───────────────────────────────────────

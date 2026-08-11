@@ -30,4 +30,12 @@ setup(
         "Topic :: Scientific/Engineering :: Artificial Intelligence",
         "Topic :: Scientific/Engineering :: Medical Science Apps.",
     ],
+    entry_points={
+        "console_scripts": [
+            "qlora-clinical-serve=src.api.main:main",
+            "qlora-clinical-demo=src.demo.app:main",
+            "qlora-clinical-pipeline=scripts.run_pipeline:main",
+            "qlora-clinical-build-kb=scripts.build_faiss_index:main",
+        ]
+    },
 )

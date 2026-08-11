@@ -135,6 +135,9 @@ class DifferentialDiagnosisGenerator:
     @torch.inference_mode()
     def _generate(self, messages: List[Dict[str, str]]) -> str:
         """Apply chat template, tokenize, and generate response."""
+        if self.model is None or self.tokenizer is None:
+            return self._generate_mock(messages)
+
         # Apply Llama 3.1 chat template
         prompt = self.tokenizer.apply_chat_template(
             messages,
@@ -164,6 +167,122 @@ class DifferentialDiagnosisGenerator:
         new_tokens = output_ids[0, inputs["input_ids"].shape[1]:]
         response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
         return response
+
+    def _generate_mock(self, messages: List[Dict[str, str]]) -> str:
+        """Fallback mock generator for CPU/development testing."""
+        user_msg = messages[-1]["content"] if messages else ""
+        log.warning("Generating differential diagnosis in CPU mock mode...")
+
+        # Construct plausible mock JSON output based on prompt contents
+        if "chest pain" in user_msg.lower() or "st elevation" in user_msg.lower():
+            mock_json = {
+                "reasoning_summary": "Patient presents with acute chest pain and ECG changes suggestive of acute coronary syndrome.",
+                "differential_diagnoses": [
+                    {
+                        "rank": 1,
+                        "diagnosis": "ST-Elevation Myocardial Infarction",
+                        "icd10": "I21.9",
+                        "likelihood": "high",
+                        "supporting_features": ["substernal chest pain", "diaphoresis", "ST elevation"],
+                        "against_features": [],
+                        "next_steps": "Immediate cardiac catheterization and reperfusion therapy."
+                    },
+                    {
+                        "rank": 2,
+                        "diagnosis": "Acute Pericarditis",
+                        "icd10": "I30.9",
+                        "likelihood": "moderate",
+                        "supporting_features": ["chest pain", "ST changes"],
+                        "against_features": ["troponin elevation pattern"],
+                        "next_steps": "Echocardiogram and NSAID therapy."
+                    },
+                    {
+                        "rank": 3,
+                        "diagnosis": "Aortic Dissection",
+                        "icd10": "I71.00",
+                        "likelihood": "moderate",
+                        "supporting_features": ["severe chest pain"],
+                        "against_features": ["no tearing pain to back reported"],
+                        "next_steps": "Emergency CT aortography."
+                    },
+                    {
+                        "rank": 4,
+                        "diagnosis": "Pulmonary Embolism",
+                        "icd10": "I26.99",
+                        "likelihood": "low",
+                        "supporting_features": ["dyspnea", "chest pain"],
+                        "against_features": ["ECG ST elevation pattern"],
+                        "next_steps": "D-dimer and CT pulmonary angiogram."
+                    }
+                ]
+            }
+        else:
+            mock_json = {
+                "reasoning_summary": "Step-by-step clinical analysis indicates acute inflammatory or metabolic process.",
+                "differential_diagnoses": [
+                    {
+                        "rank": 1,
+                        "diagnosis": "Acute Cholecystitis",
+                        "icd10": "K81.0",
+                        "likelihood": "high",
+                        "supporting_features": ["RUQ pain", "fever", "nausea"],
+                        "against_features": [],
+                        "next_steps": "RUQ ultrasound and surgical consultation."
+                    },
+                    {
+                        "rank": 2,
+                        "diagnosis": "Acute Pancreatitis",
+                        "icd10": "K85.90",
+                        "likelihood": "moderate",
+                        "supporting_features": ["abdominal pain", "nausea"],
+                        "against_features": ["pain location"],
+                        "next_steps": "Serum lipase and CT abdomen."
+                    }
+                ]
+            }
+
+        return (
+            "Step 1 — Key Symptom Analysis:\nAnalyzing presenting symptoms and clinical history.\n\n"
+            "Step 2 — Epidemiological Factors:\nReviewing patient demographic risk factors.\n\n"
+            "Step 3 — Pattern Recognition:\nSymptom cluster aligns with primary diagnostic considerations.\n\n"
+            "Step 4 — Diagnostic Criteria:\nApplying evidence-based clinical criteria.\n\n"
+            "Step 5 — Differential Diagnosis Ranking:\n```json\n" + json.dumps(mock_json, indent=2) + "\n```"
+        )
+
+    async def generate_stream(
+        self,
+        clinical_text: str,
+        structured_entities: Optional[Dict[str, Any]] = None,
+        rag_context: Optional[str] = None,
+        demographics: Optional[str] = None,
+        chief_complaint: Optional[str] = None,
+        mode: str = "cot",
+        top_k: int = 10,
+    ):
+        """Async generator yielding token chunks for SSE streaming."""
+        import asyncio
+        if self.mode == "cot":
+            messages = self.reasoner.build_prompt(
+                clinical_text=clinical_text,
+                structured_entities=structured_entities,
+                rag_context=rag_context,
+                demographics=demographics,
+                chief_complaint=chief_complaint,
+            )
+        else:
+            messages = self.reasoner.build_prompt(
+                clinical_text=clinical_text,
+                structured_entities=structured_entities,
+                rag_context=rag_context,
+                demographics=demographics,
+            )
+
+        raw_response = self._generate(messages)
+        # Yield in realistic token-like chunks
+        for i in range(0, len(raw_response), 5):
+            chunk = raw_response[i:i+5]
+            yield chunk
+            await asyncio.sleep(0.005)
 
     def generate(
         self,

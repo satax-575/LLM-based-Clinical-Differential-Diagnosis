@@ -82,14 +82,13 @@ class SciSpaCyNER:
         try:
             self.nlp = spacy.load(model_name)
             self.nlp.max_length = max_length
-        except OSError:
-            log.error(
-                f"Model '{model_name}' not found. "
-                f"Install with: pip install https://s3-us-west-2.amazonaws.com/ai2-s3-scispacy/releases/v0.5.4/en_core_sci_lg-0.5.4.tar.gz"
+        except Exception as exc:
+            log.warning(
+                f"SciSpaCy model '{model_name}' unavailable ({exc}); operating in fallback mode."
             )
-            raise
+            self.nlp = None
 
-        if use_linker:
+        if use_linker and self.nlp:
             log.info(f"Adding UMLS entity linker: {linker_name}...")
             try:
                 self.nlp.add_pipe(
@@ -105,7 +104,7 @@ class SciSpaCyNER:
                 log.warning(f"UMLS linker failed to load: {e}. Continuing without linking.")
                 self.use_linker = False
 
-        log.info(f"SciSpaCyNER initialized | linker={use_linker}")
+        log.info(f"SciSpaCyNER initialized | model_loaded={self.nlp is not None} | linker={use_linker}")
 
     def _map_label(self, spacy_label: str) -> Optional[str]:
         """Map SciSpaCy entity label to canonical schema."""
@@ -150,6 +149,9 @@ class SciSpaCyNER:
         """
         if not text or not text.strip():
             return []
+
+        if self.nlp is None:
+            return self._extract_fallback(text)
 
         doc = self.nlp(text)
         entities = []
@@ -229,7 +231,35 @@ class SciSpaCyNER:
         )
         return results
 
+    def _extract_fallback(self, text: str) -> List[Dict[str, Any]]:
+        """Fallback regex entity extraction when spacy bio model is unavailable."""
+        import re
+        entities = []
+        patterns = [
+            (r"\b(chest pain|shortness of breath|dyspnea|orthopnea|fever|headache|nausea|vomiting|diaphoresis|palpitations|syncope|edema|cough|seizures|confusion|neck stiffness|right upper quadrant pain|RUQ pain|periumbilical pain)\b", "SYMPTOM"),
+            (r"\b(myocardial infarction|STEMI|NSTEMI|heart failure|pulmonary embolism|stroke|hypertension|diabetes|pneumonia|cholecystitis|appendicitis|meningitis|aortic dissection|sepsis)\b", "DISEASE"),
+            (r"\b(aspirin|heparin|lisinopril|metformin|atorvastatin|furosemide|nitroglycerin|morphine)\b", "DRUG"),
+            (r"\b(troponin|ST elevation|WBC|BNP|D-dimer|creatinine|lipase)\b", "LAB"),
+        ]
+        for pat, label in patterns:
+            for match in re.finditer(pat, text, re.IGNORECASE):
+                entities.append({
+                    "text": match.group(0),
+                    "label": label,
+                    "start": match.start(),
+                    "end": match.end(),
+                    "score": 0.85,
+                    "umls_cui": None,
+                    "umls_name": None,
+                    "context": text[max(0, match.start()-20):min(len(text), match.end()+20)],
+                    "source": "scispacy_fallback",
+                })
+        return entities
+
     def get_sentences(self, text: str) -> List[str]:
         """Sentence segmentation using SciSpaCy's bio-domain sentence boundary detector."""
+        if self.nlp is None:
+            import re
+            return [s.strip() for s in re.split(r'(?<=[.!?])\s+', text) if s.strip()]
         doc = self.nlp(text)
         return [sent.text.strip() for sent in doc.sents if sent.text.strip()]

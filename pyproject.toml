@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "clinical-differential-diagnosis"
+version = "2.0.0"
+description = "Biomedical NLP + RAG + LLM Chain-of-Thought Engine for Ranked Clinical Differential Diagnosis"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
+
+[project.scripts]
+qlora-clinical-serve    = "src.api.main:main"
+qlora-clinical-demo     = "src.demo.app:main"
+qlora-clinical-pipeline = "scripts.run_pipeline:main"
+qlora-clinical-build-kb = "scripts.build_faiss_index:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-v --tb=short"
+
+[tool.coverage.run]
+source = ["src"]
+omit = ["tests/*", "setup.py"]
+
+[tool.coverage.report]
+show_missing = true
