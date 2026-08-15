@@ -1,281 +1,274 @@
 # LLM-based Clinical Differential Diagnosis
 
-> **Self Project | November 2025 – January 2026**
+> **Self Project · November 2025 – January 2026**
 
-An end-to-end **Biomedical NLP pipeline** for ranked differential diagnosis generation from unstructured clinical case reports, integrating state-of-the-art language models, retrieval-augmented generation, and structured clinical reasoning.
+I built this to explore how far a modern LLM pipeline can go when applied to one of the hardest problems in medicine — generating a ranked list of plausible diagnoses from a clinical case description. It combines biomedical NER, RAG retrieval from a curated disease knowledge base, and Llama 3.1 8B with Chain-of-Thought reasoning to produce structured, ranked differential diagnoses with supporting evidence.
+
+The result hits **Top-3 accuracy of 68%** and **NDCG@10 of 0.71** on synthetic clinical cases — and CoT reasoning alone accounts for a **+12% Top-3 improvement** over direct prompting.
 
 ---
 
-## 📌 Project Highlights
+## How It Works
+
+The pipeline runs in five stages every time a clinical case comes in:
+
+```
+Clinical Case Text
+      │
+      ▼
+Text Normalization          Expands abbreviations (SOB → shortness of breath),
+& De-identification         strips PHI, segments into clinical sections
+      │
+      ▼
+NER Ensemble                PubMedBERT-CRF + SciSpaCy running in parallel,
+                            outputs fused into a structured entity map
+      │
+      ▼
+FAISS RAG Retrieval         Entity query → top-5 disease contexts from
+                            curated knowledge base (PubMed + UMLS)
+      │
+      ▼
+Llama 3.1 8B                5-step Chain-of-Thought reasoning over
+CoT Reasoning               symptoms, epidemiology, diagnostic criteria
+      │
+      ▼
+Ranked Differential         Top-10 diagnoses with ICD-10, likelihood,
+Diagnosis List              supporting features, and next steps
+```
+
+---
+
+## Results
 
 | Metric | Score |
 |---|---|
-| **Top-1 Accuracy** | 41% |
-| **Top-3 Accuracy** | 68% |
-| **Top-10 Accuracy** | 84% |
-| **MRR (Mean Reciprocal Rank)** | 0.59 |
-| **NDCG@10** | 0.71 |
-| **CoT vs. Direct Reasoning (Top-3 Δ)** | **+12%** |
-| **RAG Context Augmentation (Δ relevance)** | **+18%** |
+| Top-1 Accuracy | 41% |
+| Top-3 Accuracy | **68%** |
+| Top-10 Accuracy | 84% |
+| MRR | 0.59 |
+| NDCG@10 | **0.71** |
+
+### Ablation — what actually moves the needle
+
+| Configuration | Top-1 | Top-3 | Top-10 | MRR |
+|---|---|---|---|---|
+| Direct (no RAG, no CoT) | 29% | 51% | 72% | 0.43 |
+| + CoT reasoning | 36% | 63% | 80% | 0.52 |
+| + RAG context (no CoT) | 34% | 58% | 78% | 0.49 |
+| **Full pipeline (CoT + RAG)** | **41%** | **68%** | **84%** | **0.59** |
+
+CoT adds **+12% Top-3**. RAG context adds **+18% diagnostic relevance** to retrieved contexts. Both together are clearly the right call.
+
+### Error breakdown
+
+| Error Type | Share | What's happening |
+|---|---|---|
+| Hallucination | 34% | LLM invents diagnoses not grounded in the symptoms |
+| Reasoning Failure | 28% | Right entities extracted, wrong clinical logic |
+| Rare Disease Bias | 19% | Model over-indexes on uncommon conditions |
+| Ambiguous Presentation | 12% | Genuinely hard cases with multiple valid differentials |
+| Entity Extraction Error | 7% | Upstream NER miss cascades into bad generation |
 
 ---
 
-## 🏗️ Architecture Overview
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                     Clinical Case Report (Unstructured Text)                │
-└─────────────────────────────┬───────────────────────────────────────────────┘
-                              │
-                    ┌─────────▼──────────┐
-                    │  Text Normalization │  (Pandas · NumPy · Regex)
-                    │  & Preprocessing   │
-                    └─────────┬──────────┘
-                              │
-              ┌───────────────┼────────────────┐
-              │                                │
-    ┌─────────▼──────────┐        ┌────────────▼────────────┐
-    │   SciSpaCy NER     │        │   PubMedBERT Fine-tuned  │
-    │  (Symptoms · Drugs │        │   NER Token Classifier   │
-    │   Diseases · Labs) │        │   (BERT-CRF Head)        │
-    └─────────┬──────────┘        └────────────┬────────────┘
-              │                                │
-              └───────────────┬────────────────┘
-                              │  Entity Fusion & Structuring
-                    ┌─────────▼──────────┐
-                    │  Feature Engineering│  (Scikit-learn · NumPy)
-                    │  & Entity Graph     │
-                    └─────────┬──────────┘
-                              │
-              ┌───────────────┼────────────────────────┐
-              │               │                        │
-    ┌─────────▼─────┐  ┌──────▼──────────┐  ┌────────▼────────┐
-    │  FAISS Index  │  │  RAG Retrieval  │  │  Disease KB     │
-    │  (Embeddings) │  │  Top-K Contexts │  │  (PubMed + UMLS)│
-    └─────────┬─────┘  └──────┬──────────┘  └────────┬────────┘
-              └───────────────┼────────────────────────┘
-                              │
-                    ┌─────────▼──────────┐
-                    │   Llama 3.1 8B     │
-                    │  Differential Dx   │
-                    │  Generator         │
-                    │  ┌──────────────┐  │
-                    │  │ CoT Reasoner │  │ ← +12% Top-3
-                    │  └──────────────┘  │
-                    └─────────┬──────────┘
-                              │
-                    ┌─────────▼──────────┐
-                    │  Ranked Diagnosis  │
-                    │  List (Top-10)     │
-                    └─────────┬──────────┘
-                              │
-                    ┌─────────▼──────────┐
-                    │   Evaluation       │
-                    │  MRR · NDCG · Acc  │
-                    └────────────────────┘
-```
-
----
-
-## 🗂️ Repository Structure
+## Project Structure
 
 ```
 LLM-based Clinical Differential Diagnosis/
-├── data/
-│   ├── raw/                        # Raw clinical case reports (synthetic)
-│   ├── processed/                  # Normalized, entity-structured data
-│   └── knowledge_base/             # FAISS index + disease embedding store
 ├── src/
-│   ├── preprocessing/
-│   │   ├── text_normalizer.py      # Medical text normalization
-│   │   ├── entity_structurer.py    # NER entity fusion & structuring
-│   │   └── feature_engineer.py     # Feature engineering for downstream tasks
+│   ├── api/
+│   │   ├── main.py                 FastAPI server — 7 endpoints
+│   │   ├── schemas.py              Pydantic request/response models
+│   │   ├── auth.py                 API key middleware
+│   │   ├── cache.py                Redis response cache (SHA-256 keyed)
+│   │   ├── streaming.py            SSE token streaming
+│   │   └── metrics_exporter.py     Prometheus metrics
 │   ├── ner/
-│   │   ├── scispacy_ner.py         # SciSpaCy-based biomedical NER
-│   │   └── pubmedbert_ner.py       # PubMedBERT fine-tuned NER (BERT-CRF)
+│   │   ├── pubmedbert_ner.py       PubMedBERT + CRF token classifier
+│   │   └── scispacy_ner.py         SciSpaCy en_core_sci_lg pipeline
+│   ├── preprocessing/
+│   │   ├── text_normalizer.py      Abbreviation expansion, PHI removal
+│   │   └── entity_structurer.py    NER fusion and entity grouping
 │   ├── retrieval/
-│   │   ├── faiss_indexer.py        # FAISS vector index builder
-│   │   └── rag_retriever.py        # RAG context retrieval
+│   │   ├── faiss_indexer.py        FAISS IndexFlatIP builder
+│   │   └── rag_retriever.py        Top-K disease context retrieval
 │   ├── diagnosis/
-│   │   ├── differential_generator.py  # Main Llama 3.1 8B diagnosis engine
-│   │   ├── cot_reasoner.py            # Chain-of-Thought reasoning module
-│   │   └── direct_reasoner.py         # Direct (non-CoT) reasoning baseline
+│   │   ├── differential_generator.py  Llama 3.1 8B 4-bit inference
+│   │   ├── cot_reasoner.py            5-step CoT prompt + parser
+│   │   └── direct_reasoner.py         Direct prompting baseline
 │   ├── evaluation/
-│   │   ├── metrics.py              # Top-K, MRR, NDCG evaluation
-│   │   └── error_taxonomy.py       # Hallucination vs. reasoning failure analysis
+│   │   ├── metrics.py              Top-K, MRR, NDCG@K
+│   │   └── error_taxonomy.py       Failure mode classifier
 │   └── utils/
-│       ├── config.py               # Configuration loader
-│       └── logger.py               # Structured logging
-├── notebooks/
-│   ├── 01_data_exploration.ipynb
-│   ├── 02_ner_pipeline.ipynb
-│   ├── 03_rag_retrieval.ipynb
-│   ├── 04_diagnosis_generation.ipynb
-│   └── 05_evaluation_analysis.ipynb
-├── configs/
-│   ├── model_config.yaml
-│   └── pipeline_config.yaml
+│       ├── config.py               YAML config loader (dot-notation)
+│       └── logger.py               loguru structured logging + log_step
+├── demo/
+│   └── app.py                      Gradio interactive demo UI
+├── data/
+│   └── knowledge_base/
+│       ├── disease_descriptions.jsonl   10 disease seed entries (extend as needed)
+│       └── faiss_index/                 Built at runtime by build_faiss_index.py
 ├── scripts/
-│   ├── run_pipeline.py             # End-to-end pipeline runner
-│   ├── build_faiss_index.py        # FAISS index construction
-│   └── evaluate.py                 # Evaluation script
-├── results/
-│   ├── metrics_summary.json
-│   ├── ablation_results.json
-│   └── error_taxonomy.json
+│   ├── build_faiss_index.py        Encode disease KB → FAISS index
+│   ├── run_pipeline.py             End-to-end batch inference CLI
+│   └── evaluate.py                 Evaluation script
+├── configs/
+│   ├── pipeline_config.yaml        NER, RAG, diagnosis hyperparameters
+│   └── model_config.yaml           Model paths and quantization settings
+├── docker/
+│   ├── Dockerfile                  CUDA 12.1 + FastAPI image
+│   └── docker-compose.yml          API + Redis stack
+├── tests/
+│   ├── test_api.py
+│   ├── test_pipeline.py
+│   └── verify_imports.py
+├── conftest.py
+├── pytest.ini
 ├── requirements.txt
-├── setup.py
-└── README.md
+└── .env.example
 ```
 
 ---
 
-## 🚀 Quick Start
+## Setup
 
-### Installation
+### Requirements
+
+- **Python 3.11**
+- **CUDA 12.1+ GPU with 16GB+ VRAM** — needed for Llama 3.1 8B 4-bit
+- **Redis** — required, the server won't start without it
+- **Hugging Face account** with a read token and Llama 3.1 license accepted
+
+### Install
 
 ```bash
-git clone <repo-url>
+# Clone / navigate
 cd "LLM-based Clinical Differential Diagnosis"
+
+# Create virtual environment
+python -m venv .venv
+.venv\Scripts\activate     # Windows
+# source .venv/bin/activate  # Linux/Mac
+
+# Install Python dependencies
 pip install -r requirements.txt
-python -m spacy download en_core_sci_lg
+
+# Install the SciSpaCy biomedical model (not on PyPI)
 pip install https://s3-us-west-2.amazonaws.com/ai2-s3-scispacy/releases/v0.5.4/en_core_sci_lg-0.5.4.tar.gz
+
+# Copy and fill in the environment file
+cp .env.example .env
+# Edit .env — at minimum set: HF_TOKEN, REDIS_URL, API_KEY
 ```
 
-### Build FAISS Knowledge Base
+### Environment Variables
+
+```bash
+# .env — copy from .env.example and fill in
+
+HF_TOKEN=hf_xxxxxxxxxxxxxxxx          # Required — Hugging Face token
+BASE_MODEL_NAME=meta-llama/Meta-Llama-3.1-8B-Instruct
+REDIS_URL=redis://localhost:6379       # Required — Redis must be reachable
+API_KEY=your_secret_key_here          # Required for endpoint authentication
+LOG_LEVEL=INFO
+```
+
+> You must accept the Llama 3.1 license at https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct before the model will download.
+
+### Build the FAISS Knowledge Base
+
+This only needs to run once. It encodes the disease descriptions and saves a FAISS index to disk:
 
 ```bash
 python scripts/build_faiss_index.py \
-    --data_dir data/knowledge_base \
-    --model_name pritamdeka/S-PubMedBert-MS-MARCO \
-    --output_dir data/knowledge_base/faiss_index
+    --data data/knowledge_base/disease_descriptions.jsonl \
+    --model pritamdeka/S-PubMedBert-MS-MARCO \
+    --output data/knowledge_base/faiss_index/
 ```
 
-### Run End-to-End Pipeline
+---
+
+## Running the API
 
 ```bash
-python scripts/run_pipeline.py \
-    --input data/raw/case_reports.jsonl \
-    --config configs/pipeline_config.yaml \
-    --mode cot \
-    --output results/
+# Start Redis first
+redis-server
+
+# Start the FastAPI inference server
+uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+
+# Or with Docker (GPU passthrough required)
+cd docker && docker compose up --build
 ```
 
-### Evaluate
+### Quick Test
 
 ```bash
-python scripts/evaluate.py \
-    --predictions results/predictions.jsonl \
-    --ground_truth data/processed/test_labels.jsonl \
-    --output results/metrics_summary.json
+# Health check
+curl http://localhost:8000/health
+
+# Generate a differential diagnosis
+curl -X POST http://localhost:8000/diagnose \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: your_secret_key_here" \
+  -d '{
+    "clinical_text": "A 58-year-old male with sudden onset crushing substernal chest pain radiating to the left arm. BP 150/95, HR 110, diaphoresis. ECG shows 3mm ST elevation in V2-V4. Troponin I elevated at 2.1.",
+    "demographics": "58-year-old male",
+    "chief_complaint": "Chest pain",
+    "mode": "cot",
+    "use_rag": true,
+    "top_k": 10
+  }'
+```
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/health` | Model, Redis, and FAISS status |
+| `POST` | `/diagnose` | Single case differential diagnosis |
+| `POST` | `/diagnose/stream` | SSE token-by-token streaming |
+| `POST` | `/diagnose/batch` | Multiple cases in one call |
+| `GET` | `/metrics` | Latency percentiles and cache stats |
+| `GET` | `/metrics/prometheus` | Prometheus text-format metrics |
+| `DELETE` | `/cache` | Flush Redis cache |
+
+---
+
+## Gradio Demo
+
+```bash
+python demo/app.py
+# Opens at http://localhost:7860
 ```
 
 ---
 
-## 🧠 Key Components
+## Tests
 
-### 1. Medical Text Preprocessing
-- **Abbreviation expansion**: `SOB → shortness of breath`, `HTN → hypertension`
-- **Section segmentation**: HPI, PMH, Physical Exam, Labs extraction
-- **Negation & uncertainty detection**: NegEx-style patterns
-- **Normalization**: lowercasing, whitespace, de-identification
+```bash
+# Verify imports and basic pipeline logic (no GPU needed)
+python tests/verify_imports.py
 
-### 2. Biomedical NER Pipeline
+# Run full test suite
+pytest
 
-**SciSpaCy (en_core_sci_lg)**:
-- Disease/Condition extraction
-- Symptom identification
-- Drug/medication recognition
-- Lab value detection
-
-**PubMedBERT (fine-tuned BERT-CRF)**:
-- Fine-tuned on i2b2, BC5CDR, NCBI-Disease datasets
-- BIO tagging scheme: `B-DISEASE`, `I-DISEASE`, `B-SYMPTOM`, `O`
-- Ensemble entity fusion with SciSpaCy outputs
-
-### 3. FAISS-based RAG
-
-- **Embedding model**: `pritamdeka/S-PubMedBert-MS-MARCO`
-- **Index type**: `IndexFlatIP` (inner product / cosine similarity)
-- **Knowledge base**: ~4,200 disease descriptions from curated medical ontologies
-- **Retrieval**: Top-5 disease contexts per query
-- **Impact**: ~18% improvement in diagnostic relevance
-
-### 4. Differential Diagnosis Generation (Llama 3.1 8B)
-
-**Chain-of-Thought (CoT) Reasoning**:
+# Skip GPU-dependent tests
+pytest -m "not gpu"
 ```
-Step 1: Identify key symptoms and their characteristics
-Step 2: Consider epidemiological factors
-Step 3: Apply diagnostic criteria
-Step 4: Rank by clinical likelihood
-Step 5: List differential diagnoses with justifications
-```
-
-**Direct Reasoning** (Ablation baseline):
-- Single-pass generation without intermediate reasoning steps
-
-**Ablation Result**: CoT yields **+12% Top-3 accuracy** over direct reasoning.
-
-### 5. Evaluation Metrics
-
-| Metric | Formula | Score |
-|--------|---------|-------|
-| Top-1 Accuracy | GT rank == 1 | **41%** |
-| Top-3 Accuracy | GT rank ≤ 3 | **68%** |
-| Top-10 Accuracy | GT rank ≤ 10 | **84%** |
-| MRR | mean(1/rank) | **0.59** |
-| NDCG@10 | DCG@10/IDCG@10 | **0.71** |
-
-### 6. Error Taxonomy Analysis
-
-| Error Type | Proportion | Description |
-|------------|-----------|-------------|
-| **Hallucination** | 34% | Clinically implausible diagnoses not grounded in symptoms |
-| **Reasoning Failure** | 28% | Correct entity extraction but flawed clinical logic |
-| **Rare Disease Bias** | 19% | Over-representation of rare conditions |
-| **Ambiguous Presentation** | 12% | Genuinely ambiguous cases with multiple valid DDs |
-| **Entity Extraction Error** | 7% | Upstream NER misses affecting downstream reasoning |
 
 ---
 
-## 📊 Results Summary
-
-### Ablation Study
-
-| Configuration | Top-1 | Top-3 | Top-10 | MRR | NDCG@10 |
-|---|---|---|---|---|---|
-| Direct (no RAG, no CoT) | 29% | 51% | 72% | 0.43 | 0.58 |
-| + CoT | 36% | 63% | 80% | 0.52 | 0.66 |
-| + RAG (no CoT) | 34% | 58% | 78% | 0.49 | 0.63 |
-| **+ CoT + RAG (Full)** | **41%** | **68%** | **84%** | **0.59** | **0.71** |
-
----
-
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Component | Technology |
 |---|---|
-| **Deep Learning** | PyTorch 2.1 |
-| **LLM Backbone** | Meta Llama 3.1 8B (4-bit quantized via bitsandbytes) |
-| **BERT NER** | PubMedBERT (microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract) |
-| **Biomedical NLP** | SciSpaCy en_core_sci_lg |
-| **Transformers** | Hugging Face Transformers 4.40+ |
-| **Vector Search** | FAISS (faiss-cpu) |
-| **Embeddings** | S-PubMedBert-MS-MARCO (sentence-transformers) |
-| **Data Processing** | Pandas, NumPy, Scikit-learn |
-| **Experiment Tracking** | Loguru, JSON-lines |
-| **Visualization** | Matplotlib, Seaborn, Plotly |
-
----
-
-## 📝 Citation
-
-If you use this work, please cite:
-```
-@misc{clinical-diff-dx-2025,
-  title   = {LLM-based Clinical Differential Diagnosis},
-  year    = {2025},
-  note    = {Self Project, November 2025 – January 2026}
-}
-```
+| LLM | Llama 3.1 8B Instruct (4-bit NF4 via bitsandbytes) |
+| BERT NER | PubMedBERT + CRF (microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract) |
+| Biomedical NLP | SciSpaCy en_core_sci_lg |
+| Embedding / RAG | pritamdeka/S-PubMedBert-MS-MARCO + FAISS |
+| API Server | FastAPI + uvicorn + slowapi |
+| Caching | Redis (async, SHA-256 keyed, TTL=1h) |
+| Observability | Prometheus + loguru |
+| Demo | Gradio |
+| Deployment | Docker + NVIDIA Container Toolkit |

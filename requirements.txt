@@ -11,6 +11,8 @@ sentencepiece>=0.2.0
 # Biomedical NLP
 spacy>=3.7.4
 scispacy>=0.5.4
+# Install the SciSpaCy large bio model after pip install -r requirements.txt:
+# pip install https://s3-us-west-2.amazonaws.com/ai2-s3-scispacy/releases/v0.5.4/en_core_sci_lg-0.5.4.tar.gz
 
 # Vector Search & RAG
 faiss-cpu>=1.8.0

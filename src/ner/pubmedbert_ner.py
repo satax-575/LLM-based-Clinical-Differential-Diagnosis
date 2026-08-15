@@ -276,35 +276,29 @@ class PubMedBERTNER:
 
         log.info(f"Loading PubMedBERT NER from {model_name_or_path} on {self.device}...")
 
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
         try:
-            self.tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
-            try:
-                self.model = BertCRFForNER.from_pretrained(
-                    model_name_or_path,
-                    num_labels=len(LABEL2ID),
-                    id2label=ID2LABEL,
-                    label2id=LABEL2ID,
-                    ignore_mismatched_sizes=True,
-                )
-            except Exception:
-                log.warning("BertCRFForNER not available; loading AutoModelForTokenClassification")
-                self.model = AutoModelForTokenClassification.from_pretrained(
-                    model_name_or_path,
-                    num_labels=len(LABEL2ID),
-                    id2label=ID2LABEL,
-                    label2id=LABEL2ID,
-                    ignore_mismatched_sizes=True,
-                )
-                self.use_crf = False
+            self.model = BertCRFForNER.from_pretrained(
+                model_name_or_path,
+                num_labels=len(LABEL2ID),
+                id2label=ID2LABEL,
+                label2id=LABEL2ID,
+                ignore_mismatched_sizes=True,
+            )
+        except Exception:
+            log.warning("BertCRFForNER head not found; loading AutoModelForTokenClassification (no CRF).")
+            self.model = AutoModelForTokenClassification.from_pretrained(
+                model_name_or_path,
+                num_labels=len(LABEL2ID),
+                id2label=ID2LABEL,
+                label2id=LABEL2ID,
+                ignore_mismatched_sizes=True,
+            )
+            self.use_crf = False
 
-            if self.model:
-                self.model.to(self.device)
-                self.model.eval()
-            log.info(f"PubMedBERTNER ready | use_crf={self.use_crf}")
-        except Exception as exc:
-            log.warning(f"PubMedBERT model loading unavailable ({exc}); operating in heuristic dictionary fallback mode.")
-            self.model = None
-            self.tokenizer = None
+        self.model.to(self.device)
+        self.model.eval()
+        log.info(f"PubMedBERTNER ready | use_crf={self.use_crf}")
 
     @torch.inference_mode()
     def _predict_chunk(
@@ -394,9 +388,6 @@ class PubMedBERTNER:
         if not text or not text.strip():
             return []
 
-        if self.tokenizer is None or self.model is None:
-            return self._extract_heuristic(text)
-
         # Tokenize with offset mapping for character span recovery
         encoding = self.tokenizer(
             text,
@@ -468,39 +459,6 @@ class PubMedBERTNER:
                 seen.add(key)
                 unique.append(ent)
         return unique
-
-    def _extract_heuristic(self, text: str) -> List[Dict[str, Any]]:
-        """Heuristic rule-based medical entity extractor when model weights are offline."""
-        import re
-        entities = []
-        # Key clinical patterns
-        patterns = [
-            (r"\b(chest pain|substernal chest pain|shortness of breath|dyspnea|orthopnea|fever|headache|nausea|vomiting|diaphoresis|palpitations|syncope|cyanosis|jaundice|fatigue|edema|cough|hemoptysis|seizures|confusion|neck stiffness|right upper quadrant pain|RUQ pain|periumbilical pain|RLQ pain)\b", "SYMPTOM"),
-            (r"\b(myocardial infarction|STEMI|NSTEMI|heart failure|pulmonary embolism|stroke|hypertension|diabetes|diabetes mellitus|pneumonia|cholecystitis|appendicitis|meningitis|aortic dissection|sarcoidosis|sepsis|dvt|deep vein thrombosis)\b", "DISEASE"),
-            (r"\b(aspirin|heparin|lisinopril|metformin|atorvastatin|furosemide|nitroglycerin|morphine|vancomycin|ceftriaxone|albuterol)\b", "DRUG"),
-            (r"\b(troponin|troponin I|ST elevation|WBC|leukocytosis|BNP|D-dimer|creatinine|lipase|ALT|AST|bilirubin|hematocrit|hemoglobin)\b", "LAB"),
-        ]
-
-        text_lower = text.lower()
-        for pat, label in patterns:
-            for match in re.finditer(pat, text, re.IGNORECASE):
-                # Simple negation check
-                start = match.start()
-                pre_text = text[max(0, start-30):start].lower()
-                negated = any(neg in pre_text for neg in ["no ", "denies ", "without ", "negative for ", "ruled out "])
-                entities.append({
-                    "text": match.group(0),
-                    "label": label,
-                    "start": match.start(),
-                    "end": match.end(),
-                    "score": 0.90,
-                    "source": "heuristic_fallback",
-                    "negated": negated,
-                    "uncertain": False,
-                    "context": "",
-                })
-
-        return self._deduplicate(entities)
 
     def extract_batch(
         self, texts: List[str]

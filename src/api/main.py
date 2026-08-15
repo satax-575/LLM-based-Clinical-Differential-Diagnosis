@@ -148,32 +148,27 @@ async def lifespan(app: FastAPI):
 
     # 4. LLM Differential Generator
     from src.diagnosis.differential_generator import DifferentialDiagnosisGenerator
-    try:
-        _pipeline_state["generator"] = DifferentialDiagnosisGenerator(
-            model_id=os.environ.get("BASE_MODEL_NAME", cfg.diagnosis.model),
-            mode=cfg.pipeline.mode,
-            load_in_4bit=cfg.diagnosis.quantization == "4bit",
-            max_new_tokens=cfg.diagnosis.max_new_tokens,
-            temperature=cfg.diagnosis.temperature,
-            top_k_diagnoses=cfg.diagnosis.top_k_diagnoses,
-        )
-        _pipeline_state["model_loaded"] = True
-    except Exception as exc:
-        log.warning(f"Failed to load full Llama model ({exc}); generator running in fallback CPU mode.")
-        _pipeline_state["generator"] = DifferentialDiagnosisGenerator.__new__(DifferentialDiagnosisGenerator)
-        _pipeline_state["generator"].model_id = cfg.diagnosis.model
-        _pipeline_state["generator"].mode = cfg.pipeline.mode
-        _pipeline_state["generator"].max_new_tokens = 512
-        _pipeline_state["generator"].temperature = 0.1
-        _pipeline_state["generator"].top_k_diagnoses = 10
-        from src.diagnosis.cot_reasoner import CoTReasoner
-        _pipeline_state["generator"].reasoner = CoTReasoner(top_k_diagnoses=10)
-        _pipeline_state["model_loaded"] = False
+    _pipeline_state["generator"] = DifferentialDiagnosisGenerator(
+        model_id=os.environ.get("BASE_MODEL_NAME", cfg.diagnosis.model),
+        mode=cfg.pipeline.mode,
+        load_in_4bit=cfg.diagnosis.quantization == "4bit",
+        max_new_tokens=cfg.diagnosis.max_new_tokens,
+        temperature=cfg.diagnosis.temperature,
+        top_k_diagnoses=cfg.diagnosis.top_k_diagnoses,
+    )
+    _pipeline_state["model_loaded"] = True
 
-    # 5. Redis Cache
-    redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
-    cache = ResponseCache(redis_url=redis_url, ttl=3600)
-    await cache.connect()
+    # 5. Redis Cache — required; server will not start if Redis is unavailable
+    redis_url = os.environ.get("REDIS_URL")
+    if not redis_url:
+        raise RuntimeError("REDIS_URL environment variable is required but not set.")
+    cache = ResponseCache(redis_url=redis_url, ttl=int(os.environ.get("REDIS_TTL", "3600")))
+    connected = await cache.connect()
+    if not connected:
+        raise RuntimeError(
+            f"Failed to connect to Redis at {redis_url}. "
+            "Ensure Redis is running and REDIS_URL is correct."
+        )
     _pipeline_state["cache"] = cache
 
     log.info("Inference server initialization complete. Ready for traffic.")
