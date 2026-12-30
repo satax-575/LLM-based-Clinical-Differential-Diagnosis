@@ -1,0 +1,5 @@
+{"case_id": "case_001", "ground_truth_diagnosis": "ST-Elevation Myocardial Infarction", "ground_truth_icd10": "I21.9", "alternate_diagnoses": ["NSTEMI", "Unstable Angina"]}
+{"case_id": "case_002", "ground_truth_diagnosis": "Subarachnoid Hemorrhage", "ground_truth_icd10": "I60.9", "alternate_diagnoses": ["Bacterial Meningitis"]}
+{"case_id": "case_003", "ground_truth_diagnosis": "Acute Cholecystitis with Choledocholithiasis", "ground_truth_icd10": "K80.10", "alternate_diagnoses": ["Cholangitis", "Biliary Colic"]}
+{"case_id": "case_004", "ground_truth_diagnosis": "Acute Decompensated Heart Failure", "ground_truth_icd10": "I50.9", "alternate_diagnoses": ["Cardiomyopathy"]}
+{"case_id": "case_005", "ground_truth_diagnosis": "Infectious Mononucleosis", "ground_truth_icd10": "B27.90", "alternate_diagnoses": ["Streptococcal Pharyngitis", "CMV Mononucleosis"]}

@@ -87,6 +87,7 @@ _SCISPACY_TO_CANONICAL = {
 }
 
 _PUBMEDBERT_TO_CANONICAL = {
+    # BIO-tagged labels (unit tests / raw token output)
     "B-DISEASE": "DISEASE",
     "I-DISEASE": "DISEASE",
     "B-SYMPTOM": "SYMPTOM",
@@ -97,6 +98,12 @@ _PUBMEDBERT_TO_CANONICAL = {
     "I-LAB": "LAB",
     "B-PROCEDURE": "PROCEDURE",
     "I-PROCEDURE": "PROCEDURE",
+    # Plain canonical labels emitted by PubMedBERTNER._bio_to_entities()
+    "DISEASE": "DISEASE",
+    "SYMPTOM": "SYMPTOM",
+    "DRUG": "DRUG",
+    "LAB": "LAB",
+    "PROCEDURE": "PROCEDURE",
 }
 
 

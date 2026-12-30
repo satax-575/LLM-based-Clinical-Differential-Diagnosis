@@ -1,41 +1,41 @@
 """
-Setup configuration for LLM-based Clinical Differential Diagnosis.
+Setup configuration for Cloud-Only Clinical Differential Diagnosis.
 """
 
-from setuptools import setup, find_packages
+from setuptools import find_packages, setup
 
 setup(
     name="clinical-differential-diagnosis",
-    version="1.0.0",
+    version="3.0.0",
     author="CV Projects",
-    description="End-to-end Biomedical NLP pipeline for ranked differential diagnosis",
-    packages=find_packages(where="src"),
-    package_dir={"": "src"},
+    description="Cloud-only Clinical Differential Diagnosis API (Groq/OpenRouter + TF-IDF RAG)",
+    packages=find_packages(where="."),
+    include_package_data=True,
     python_requires=">=3.10",
     install_requires=[
-        "torch>=2.1.0",
-        "transformers>=4.40.0",
-        "spacy>=3.7.4",
-        "scispacy>=0.5.4",
-        "faiss-cpu>=1.8.0",
-        "sentence-transformers>=2.7.0",
-        "pandas>=2.2.0",
+        "httpx>=0.27.0",
+        "requests>=2.31.0",
         "numpy>=1.26.0",
+        "pandas>=2.2.0",
         "scikit-learn>=1.4.0",
+        "scipy>=1.13.0",
+        "fastapi>=0.111.0",
+        "uvicorn[standard]>=0.30.0",
+        "slowapi>=0.1.9",
+        "redis>=5.0.7",
+        "prometheus-client>=0.20.0",
         "pyyaml>=6.0.1",
+        "pydantic>=2.7.0",
+        "pydantic-settings>=2.3.0",
+        "python-dotenv>=1.0.1",
         "loguru>=0.7.2",
-    ],
-    classifiers=[
-        "Programming Language :: Python :: 3.10",
-        "Topic :: Scientific/Engineering :: Artificial Intelligence",
-        "Topic :: Scientific/Engineering :: Medical Science Apps.",
     ],
     entry_points={
         "console_scripts": [
-            "qlora-clinical-serve=src.api.main:main",
-            "qlora-clinical-demo=src.demo.app:main",
-            "qlora-clinical-pipeline=scripts.run_pipeline:main",
-            "qlora-clinical-build-kb=scripts.build_faiss_index:main",
+            "clinical-serve=src.api.main:main",
+            "clinical-demo=src.demo.app:main",
+            "clinical-pipeline=scripts.run_pipeline:main",
+            "clinical-build-kb=scripts.build_kb_index:main",
         ]
     },
 )

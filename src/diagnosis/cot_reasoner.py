@@ -1,7 +1,7 @@
 """
 diagnosis/cot_reasoner.py
 
-Chain-of-Thought (CoT) reasoning module for Llama 3.1 8B differential diagnosis.
+Chain-of-Thought (CoT) reasoning module for cloud LLM differential diagnosis.
 
 CoT prompting guides the model through structured clinical reasoning steps:
 Step 1: Identify & characterize key symptoms
@@ -93,7 +93,7 @@ RAG_CONTEXT_HEADER = """**Retrieved Clinical Knowledge Base Contexts:**
 
 class CoTReasoner:
     """
-    Chain-of-Thought reasoning wrapper for Llama 3.1 8B differential diagnosis.
+    Chain-of-Thought reasoning wrapper for cloud LLM differential diagnosis.
 
     Constructs structured multi-step reasoning prompts and parses the model's
     JSON-formatted differential diagnosis output.
@@ -126,7 +126,7 @@ class CoTReasoner:
         structured_entities : Dict, optional
             Structured NER entities (used to highlight key findings).
         rag_context : str, optional
-            Formatted RAG context string from FAISSRetriever.
+            Formatted RAG context string from RAGRetriever.
         demographics : str, optional
             Patient demographic string (e.g., "45-year-old male").
         chief_complaint : str, optional
@@ -228,15 +228,15 @@ class CoTReasoner:
             "raw_response": response_text,
         }
 
-        # Extract reasoning steps from CoT
+        # Extract reasoning steps from CoT (supports ### Step N, **Step N**, and plain Step N:)
         step_pattern = re.compile(
-            r"\*\*Step\s+\d+[^*]*\*\*[:\s]*(.*?)(?=\*\*Step\s+\d+|\Z)",
+            r"(?:^|\n)\s*(?:#{1,6}\s*)?\*{0,2}Step\s+\d+[^\n*:]*\*{0,2}[:\s—–-]*(.*?)(?=\n\s*(?:#{1,6}\s*)?\*{0,2}Step\s+\d+|\Z)",
             re.DOTALL | re.IGNORECASE,
         )
         steps = step_pattern.findall(response_text)
         result["reasoning_steps"] = [s.strip() for s in steps if s.strip()]
 
-        # Try JSON extraction first
+        # Try JSON extraction from markdown code blocks first
         json_pattern = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
         json_matches = json_pattern.findall(response_text)
 
@@ -244,29 +244,66 @@ class CoTReasoner:
             for json_str in reversed(json_matches):  # Take last JSON block
                 try:
                     parsed = json.loads(json_str)
-                    result["reasoning_summary"] = parsed.get("reasoning_summary", "")
-                    diffs = parsed.get("differential_diagnoses", [])
-                    if diffs:
-                        result["differential_diagnoses"] = self._normalize_diagnoses(diffs)
+                    if isinstance(parsed, dict) and parsed.get("differential_diagnoses"):
+                        result["reasoning_summary"] = parsed.get("reasoning_summary", "")
+                        result["differential_diagnoses"] = self._normalize_diagnoses(
+                            parsed["differential_diagnoses"]
+                        )
                         result["parse_success"] = True
-                        log.debug(f"CoT: parsed {len(diffs)} diagnoses from JSON")
+                        log.debug(
+                            f"CoT: parsed {len(result['differential_diagnoses'])} diagnoses from JSON"
+                        )
                         return result
                 except json.JSONDecodeError:
                     pass
 
-        # Fallback: inline JSON without code block
-        try:
-            json_start = response_text.rfind("{")
+        # Fallback: locate the root JSON object containing "differential_diagnoses"
+        marker_idx = response_text.find('"differential_diagnoses"')
+        if marker_idx >= 0:
+            root_start = response_text.rfind("{", 0, marker_idx)
             json_end = response_text.rfind("}") + 1
-            if json_start >= 0 and json_end > json_start:
-                parsed = json.loads(response_text[json_start:json_end])
-                diffs = parsed.get("differential_diagnoses", [])
-                if diffs:
-                    result["differential_diagnoses"] = self._normalize_diagnoses(diffs)
+            if root_start >= 0 and json_end > root_start:
+                try:
+                    parsed = json.loads(response_text[root_start:json_end])
+                    diffs = parsed.get("differential_diagnoses", [])
+                    if diffs:
+                        result["reasoning_summary"] = parsed.get("reasoning_summary", "")
+                        result["differential_diagnoses"] = self._normalize_diagnoses(diffs)
+                        result["parse_success"] = True
+                        return result
+                except (json.JSONDecodeError, ValueError):
+                    pass
+
+            # Partial/truncated JSON recovery: decode each complete diagnosis object
+            decoder = json.JSONDecoder()
+            arr_start = response_text.find("[", marker_idx)
+            if arr_start >= 0:
+                recovered = []
+                pos = arr_start + 1
+                while pos < len(response_text):
+                    next_obj = response_text.find("{", pos)
+                    if next_obj < 0:
+                        break
+                    try:
+                        obj, end_pos = decoder.raw_decode(response_text, next_obj)
+                        if isinstance(obj, dict) and obj.get("diagnosis"):
+                            recovered.append(obj)
+                        pos = end_pos
+                    except json.JSONDecodeError:
+                        break
+                if recovered:
+                    summary_m = re.search(
+                        r'"reasoning_summary"\s*:\s*"((?:\\.|[^"\\])*)"',
+                        response_text,
+                    )
+                    if summary_m:
+                        result["reasoning_summary"] = summary_m.group(1)
+                    result["differential_diagnoses"] = self._normalize_diagnoses(recovered)
                     result["parse_success"] = True
+                    log.warning(
+                        f"CoT: recovered {len(recovered)} diagnoses from truncated JSON output"
+                    )
                     return result
-        except (json.JSONDecodeError, ValueError):
-            pass
 
         # Fallback: numbered list extraction
         list_pattern = re.compile(

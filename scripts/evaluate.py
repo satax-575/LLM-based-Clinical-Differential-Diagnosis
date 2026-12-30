@@ -125,18 +125,19 @@ def main():
     # Error taxonomy analysis
     if args.error_taxonomy and len(args.predictions) == 1:
         log.info("\nRunning error taxonomy analysis...")
-        import jsonlines
         # Load predictions
         predictions = []
         with open(args.predictions[0], encoding="utf-8") as f:
             for line in f:
-                predictions.append(json.loads(line.strip()))
+                if line.strip():
+                    predictions.append(json.loads(line.strip()))
         # Load GT
         ground_truths = {}
         with open(args.ground_truth, encoding="utf-8") as f:
             for line in f:
-                record = json.loads(line.strip())
-                ground_truths[record["case_id"]] = record["ground_truth_diagnosis"]
+                if line.strip():
+                    record = json.loads(line.strip())
+                    ground_truths[record["case_id"]] = record["ground_truth_diagnosis"]
 
         analyzer = ErrorTaxonomyAnalyzer()
         taxonomy_analysis = analyzer.analyze_all_errors(predictions, ground_truths)

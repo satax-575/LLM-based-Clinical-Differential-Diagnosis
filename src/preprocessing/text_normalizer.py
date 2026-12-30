@@ -1,17 +1,21 @@
 """
 preprocessing/text_normalizer.py
 
-Medical text normalization for clinical case reports.
-Handles abbreviation expansion, section segmentation, negation detection,
-de-identification, and whitespace normalization.
+Everything needed to clean up a raw clinical case note before it hits the NER
+pipeline. The main jobs are:
+  - Expand medical shorthand (SOB → shortness of breath, etc.)
+  - Split the note into named sections (HPI, labs, assessment, etc.)
+  - Flag negated and uncertain spans so downstream code doesn't treat them as
+    positive findings
+  - Strip obvious PHI (dates, MRNs, phone numbers)
+  - Clean up the usual whitespace mess that comes from copy-pasted EHR text
 """
 
 import re
 import string
 from typing import Dict, List, Optional, Tuple
-import pandas as pd
-import numpy as np
 from pathlib import Path
+import pandas as pd
 
 from src.utils.logger import get_logger
 
@@ -41,13 +45,15 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "PND": "paroxysmal nocturnal dyspnea",
     "LE edema": "lower extremity edema",
     # Vital Signs
+    # Note: single-letter abbreviations like 'T' (temperature), 'F' (female/Fahrenheit),
+    # 'M' (male), 'K' (potassium), 'y' (years) are intentionally excluded from this
+    # dictionary. They're too short — \b matching would mangle unrelated tokens.
     "BP": "blood pressure",
     "HR": "heart rate",
     "RR": "respiratory rate",
     "O2 sat": "oxygen saturation",
     "SpO2": "oxygen saturation",
     "Temp": "temperature",
-    "T": "temperature",
     # Diagnoses & Conditions
     "HTN": "hypertension",
     "DM": "diabetes mellitus",
@@ -61,7 +67,6 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "STEMI": "ST-elevation myocardial infarction",
     "NSTEMI": "non-ST-elevation myocardial infarction",
     "ACS": "acute coronary syndrome",
-    "PE": "pulmonary embolism",
     "DVT": "deep vein thrombosis",
     "CVA": "cerebrovascular accident",
     "TIA": "transient ischemic attack",
@@ -70,16 +75,10 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "ESRD": "end-stage renal disease",
     "GERD": "gastroesophageal reflux disease",
     "IBD": "inflammatory bowel disease",
-    "UC": "ulcerative colitis",
-    "CD": "Crohn's disease",
-    "RA": "rheumatoid arthritis",
     "SLE": "systemic lupus erythematosus",
-    "MS": "multiple sclerosis",
     "ALS": "amyotrophic lateral sclerosis",
-    "PD": "Parkinson's disease",
     "AFib": "atrial fibrillation",
     "A-fib": "atrial fibrillation",
-    "AF": "atrial fibrillation",
     "VT": "ventricular tachycardia",
     "VF": "ventricular fibrillation",
     "SVT": "supraventricular tachycardia",
@@ -105,10 +104,10 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "Plt": "platelet count",
     "BUN": "blood urea nitrogen",
     "Cr": "creatinine",
-    "K": "potassium",
     "Na": "sodium",
     "Ca": "calcium",
     "Mg": "magnesium",
+    # Removed: "K": "potassium" — too short, collides with K in non-lab contexts
     "Phos": "phosphate",
     "Glc": "glucose",
     "INR": "international normalized ratio",
@@ -175,8 +174,9 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "Sx": "symptoms",
     "Tx": "treatment",
     "Fx": "fracture",
-    # Physical Exam
-    "PE": "physical examination",  # also pulmonary embolism — context-dependent
+    # Physical Exam (NOTE: "PE" intentionally excluded — ambiguous between
+    # "pulmonary embolism" and "physical exam"; preserved verbatim + noted
+    # in AMBIGUOUS_ABBREVIATIONS so the LLM disambiguates from context.)
     "VS": "vital signs",
     "GEN": "general appearance",
     "HEENT": "head, eyes, ears, nose, and throat",
@@ -196,11 +196,10 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "CTA": "clear to auscultation bilaterally",
     "CTAB": "clear to auscultation bilaterally",
     "S1S2": "normal heart sounds S1 and S2",
-    # Procedures & Imaging
+    # Procedures & Imaging (NOTE: "US" intentionally excluded — collides with "US citizen/country")
     "CXR": "chest X-ray",
     "CT": "computed tomography",
     "MRI": "magnetic resonance imaging",
-    "US": "ultrasound",
     "Echo": "echocardiogram",
     "EKG": "electrocardiogram",
     "ECG": "electrocardiogram",
@@ -224,8 +223,6 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "CCU": "cardiac care unit",
     "MICU": "medical intensive care unit",
     "SICU": "surgical intensive care unit",
-    "ED": "emergency department",
-    "ER": "emergency room",
     "w/": "with",
     "w/o": "without",
     "s/p": "status post",
@@ -240,15 +237,31 @@ MEDICAL_ABBREVIATIONS: Dict[str, str] = {
     "sx": "symptoms",
     "yo": "year-old",
     "y/o": "year-old",
-    "F": "female",
-    "M": "male",
-    "y": "years",
+    # NOTE: Single-character abbreviations "F", "M", "y", "d", "h" have been intentionally
+    # removed from this table. They cause false-positive expansions (e.g., "F" in a
+    # sentence like "F wave morphology" would be incorrectly expanded to "female").
+    # Context-free single-char expansion is too error-prone for clinical NLP.
+    # Use multi-character alternatives ("yo", "y/o", "hr", "wk", "mo") instead.
     "mo": "months",
     "wk": "weeks",
-    "d": "days",
-    "h": "hours",
     "hr": "hours",
     "min": "minutes",
+}
+
+# ─── Ambiguous abbreviations preserved verbatim (annotated, never overwritten) ─
+# An LLM resolves these far more accurately from surrounding clinical context
+# than a context-free regex ever can.
+AMBIGUOUS_ABBREVIATIONS: Dict[str, str] = {
+    "PE": "pulmonary embolism OR physical examination",
+    "US": "ultrasound OR United States",
+    "MS": "multiple sclerosis OR mitral stenosis OR mental status",
+    "CD": "Crohn's disease OR cluster of differentiation",
+    "PD": "Parkinson's disease OR peritoneal dialysis",
+    "RA": "rheumatoid arthritis OR room air OR right atrium",
+    "UC": "ulcerative colitis OR urgent care",
+    "AF": "atrial fibrillation OR afebrile",
+    "ED": "emergency department OR erectile dysfunction",
+    "ER": "emergency room OR extended release",
 }
 
 # ─── Clinical section patterns ─────────────────────────────────────────────────
@@ -288,27 +301,28 @@ UNCERTAINTY_TRIGGERS = [
 
 class TextNormalizer:
     """
-    End-to-end medical text normalization for clinical case reports.
+    End-to-end normalizer for clinical case notes.
 
-    Performs:
-    - Abbreviation expansion using curated medical dictionary
-    - Clinical section segmentation
-    - Negation and uncertainty span detection
-    - PHI de-identification (names, dates, MRNs)
-    - Whitespace and punctuation normalization
+    This is the first thing that runs on every incoming text before it hits
+    NER or the LLM. The pipeline order matters:
+      1. PHI removal first — so abbreviation expansion never sees real names/dates
+      2. Whitespace cleanup — EHR copy-paste is messy
+      3. Abbreviation expansion — improves downstream NER and lexical RAG matching
+      4. Number normalization — consistent units ("120mg" → "120 mg")
+      5. Lowercasing (optional) — off by default to preserve acronym casing
 
     Parameters
     ----------
     abbreviations : Dict[str, str], optional
-        Custom abbreviation map (merged with built-in).
+        Extra abbreviations to layer on top of the built-in dictionary.
     expand_abbreviations : bool
-        Whether to expand medical abbreviations.
+        Toggle abbreviation expansion on/off.
     remove_phi : bool
-        Whether to apply PHI de-identification.
+        Run PHI de-identification. Should always be True in production.
     lowercase : bool
-        Whether to lowercase the final output.
+        Lowercase the final text (useful for some embedding models).
     negation_window : int
-        Number of tokens to mark as negated after a negation trigger.
+        How many tokens after a negation trigger to mark as negated.
     """
 
     def __init__(
@@ -343,47 +357,128 @@ class TextNormalizer:
             f"remove_phi={remove_phi}"
         )
 
-    def _compile_phi_patterns(self) -> List[Tuple[re.Pattern, str]]:
-        """Compile PHI de-identification regex patterns."""
+    def _compile_phi_patterns(self) -> List[Tuple[re.Pattern, str, str]]:
+        """Compile high-precision PHI patterns (returns pattern, replacement, label).
+
+        Clinical-safety design rule: NEVER match bare numeric lab values
+        (e.g., WBC 14800, RBC 15000, D-dimer 14500, platelets 220000).
+        Every numeric PHI rule requires realistic structural or contextual anchors.
+        """
         patterns = [
-            # Dates: MM/DD/YYYY, MM-DD-YYYY, Month DD YYYY
+            # Dates: MM/DD/YYYY (bounded month 1-12, day 1-31) or Month DD, YYYY
             (
                 re.compile(
-                    r"\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b|"
+                    r"\b(?:0?[1-9]|1[0-2])[/\-](?:0?[1-9]|[12]\d|3[01])[/\-](?:19|20)?\d{2}\b|"
                     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|"
                     r"Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|"
-                    r"Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{4}\b",
+                    r"Nov(?:ember)?|Dec(?:ember)?)\s+(?:0?[1-9]|[12]\d|3[01]),?\s+(?:19|20)\d{2}\b",
                     re.IGNORECASE,
                 ),
                 "[DATE]",
+                "DATE",
             ),
-            # Ages (as potential PHI for elderly): over 89
-            (re.compile(r"\b(9\d|[1-9]\d{2,})\s*[-\s]?year[-\s]?old\b", re.IGNORECASE), "[AGE]"),
-            # MRN patterns
-            (re.compile(r"\bMRN\s*[:#]?\s*\d+\b", re.IGNORECASE), "[MRN]"),
-            # Phone numbers
-            (re.compile(r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b"), "[PHONE]"),
+            # Ages > 89 (HIPAA Safe Harbor): preserve clinical geriatric risk signal
+            (re.compile(r"\b(9\d|[1-9]\d{2,})\s*[-\s]?year[-\s]?old\b", re.IGNORECASE), "[AGE >89]-year-old", "AGE_OVER_89"),
+            # MRN patterns (anchored to MRN label)
+            (re.compile(r"\bMRN\s*[:#]?\s*[A-Za-z0-9\-]{4,}\b", re.IGNORECASE), "[MRN]", "MRN"),
+            # Phone numbers: require phone punctuation OR explicit phone/tel/fax label
+            (
+                re.compile(
+                    r"(?:(?<=phone )|(?<=tel )|(?<=fax )|(?<=call )|(?<=phone: )|(?<=tel: ))"
+                    r"\+?1?[\s\-.]?\(?\d{3}\)?[\s\-.]\d{3}[\s\-.]\d{4}\b|"
+                    r"\(\d{3}\)\s*\d{3}[\s\-.]\d{4}\b|"
+                    r"\b\d{3}[-.]\d{3}[-.]\d{4}\b",
+                    re.IGNORECASE,
+                ),
+                "[PHONE]",
+                "PHONE",
+            ),
             # Email addresses
-            (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Z|a-z]{2,}\b"), "[EMAIL]"),
-            # Social Security Numbers
-            (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[SSN]"),
-            # ZIP codes
-            (re.compile(r"\b\d{5}(?:-\d{4})?\b"), "[ZIP]"),
+            (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "[EMAIL]", "EMAIL"),
+            # Social Security Numbers (exact dashed format)
+            (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[SSN]", "SSN"),
+            # ZIP codes: require explicit ZIP/postal cue or ZIP+4 format (never bare 5-digit labs!)
+            (
+                re.compile(
+                    r"(?i)(?:(?<=zip )|(?<=zip: )|(?<=zip code )|(?<=postal code ))"
+                    r"\d{5}(?:-\d{4})?\b|"
+                    r"\b\d{5}-\d{4}\b"
+                ),
+                "[ZIP]",
+                "ZIP",
+            ),
         ]
         return patterns
 
     def _remove_phi(self, text: str) -> str:
-        """Apply PHI de-identification patterns."""
-        for pattern, replacement in self._phi_patterns:
+        """Apply high-precision PHI de-identification patterns."""
+        for pattern, replacement, _label in self._phi_patterns:
             text = pattern.sub(replacement, text)
         return text
 
+    def find_ambiguous_abbreviations(self, text: str) -> Dict[str, str]:
+        """Return ambiguous abbreviations present in text without altering them."""
+        found: Dict[str, str] = {}
+        for abbrev, meaning in AMBIGUOUS_ABBREVIATIONS.items():
+            if re.search(rf"\b{re.escape(abbrev)}\b", text):
+                found[abbrev] = meaning
+        return found
+
+    def normalize_with_report(self, text: str) -> Dict[str, object]:
+        """Run normalization and return an auditable report of every redaction."""
+        if not text or not isinstance(text, str):
+            return {"text": "", "redactions": {}, "ambiguous_terms": {}}
+
+        redactions: Dict[str, int] = {}
+        working = text
+        if self.remove_phi:
+            for pattern, replacement, label in self._phi_patterns:
+                working, count = pattern.subn(replacement, working)
+                if count:
+                    redactions[label] = redactions.get(label, 0) + count
+
+        working = self._normalize_whitespace(working)
+        ambiguous_terms = self.find_ambiguous_abbreviations(working)
+
+        if self.expand_abbreviations:
+            working = self._expand_abbreviations(working)
+
+        working = self._normalize_numbers(working)
+        if self.lowercase:
+            working = working.lower()
+
+        return {
+            "text": working,
+            "redactions": redactions,
+            "ambiguous_terms": ambiguous_terms,
+        }
+
     def _expand_abbreviations(self, text: str) -> str:
-        """Expand medical abbreviations using word-boundary matching."""
+        """
+        Expand medical abbreviations.
+
+        BUG FIX: The previous version used r"\\b{escaped}\\b" for everything.
+        Python's \\b only matches the transition between a word char (\\w) and a
+        non-word char. Abbreviations that contain '/', '&', '.', '+' etc. —
+        like 'N/V', 'w/', 's/p', 'A&Ox3' — have non-word chars in the middle,
+        so \\b at the boundary of those characters never fires and the
+        abbreviation silently stays unexpanded.
+
+        Fix: we use a context-aware pattern that anchors on whitespace or
+        start/end of string on both sides, which correctly handles any mix
+        of word and non-word characters inside the abbreviation itself.
+        """
         for abbrev, expansion in self._abbrev_sorted:
-            # Use word boundaries; handle special chars in abbreviation
             escaped = re.escape(abbrev)
-            pattern = rf"\b{escaped}\b"
+            # For abbreviations that are purely alphanumeric (no special chars),
+            # \b is fine and more precise. For anything with special chars
+            # (slashes, ampersands, dots), we need lookaround on whitespace.
+            has_special = bool(re.search(r'[^\w]', abbrev))
+            if has_special:
+                # Match only when surrounded by whitespace or string boundaries
+                pattern = rf"(?<![\w/])({escaped})(?![\w/])"
+            else:
+                pattern = rf"\b{escaped}\b"
             text = re.sub(pattern, expansion, text)
         return text
 
@@ -444,17 +539,23 @@ class TextNormalizer:
 
     def detect_negations(self, tokens: List[str]) -> List[bool]:
         """
-        Detect negated tokens using a simple window-based approach.
+        Detect negated tokens using a simple sliding-window approach.
+
+        This is a lightweight alternative to a full NegEx pipeline. It scans
+        left-to-right, and whenever it sees a negation trigger ("no",
+        "denies", "without", etc.) it marks the next N tokens as negated.
+        Multi-word triggers like "ruled out" are handled by checking token
+        sequences before advancing the index.
 
         Parameters
         ----------
         tokens : List[str]
-            Tokenized text.
+            Pre-tokenised text (split on whitespace is fine here).
 
         Returns
         -------
         List[bool]
-            Boolean mask; True = token is in negated context.
+            Parallel boolean list; True means the token sits in a negated span.
         """
         negated = [False] * len(tokens)
         i = 0
@@ -480,12 +581,16 @@ class TextNormalizer:
 
     def detect_uncertainty(self, text: str) -> List[Tuple[int, int, str]]:
         """
-        Detect uncertainty spans in text.
+        Find uncertainty-marker spans in text.
+
+        Looks for words like "possible", "suspected", "may", "probably" etc.
+        Returns character-level spans so the caller can overlay them on the
+        original text without having to re-tokenise.
 
         Returns
         -------
         List[Tuple[int, int, str]]
-            List of (start, end, trigger_word) tuples.
+            Each tuple is (start_char, end_char, trigger_word).
         """
         spans = []
         for trigger in UNCERTAINTY_TRIGGERS:
@@ -495,24 +600,21 @@ class TextNormalizer:
 
     def normalize(self, text: str) -> str:
         """
-        Apply full normalization pipeline to a single text.
+        Run the full normalization pipeline on a single text string.
 
-        Steps:
-        1. PHI de-identification
-        2. Whitespace normalization
-        3. Abbreviation expansion
-        4. Number normalization
-        5. Optional lowercasing
+        Order of operations is intentional — PHI removal happens before
+        abbreviation expansion so we never accidentally expand a token that
+        happens to look like an abbreviation inside a patient name.
 
         Parameters
         ----------
         text : str
-            Raw clinical text.
+            Raw clinical note text.
 
         Returns
         -------
         str
-            Normalized text.
+            Clean, normalized text ready for NER and LLM prompting.
         """
         if not text or not isinstance(text, str):
             return ""

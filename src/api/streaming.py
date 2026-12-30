@@ -55,8 +55,6 @@ async def stream_diagnosis(
                 rag_context=rag_context,
                 demographics=demographics,
                 chief_complaint=chief_complaint,
-                mode=mode,
-                top_k=top_k,
             ):
                 full_response_text += token
                 event_payload = {
@@ -101,7 +99,7 @@ async def stream_diagnosis(
             "done": True,
             "case_id": case_id or "unknown",
             "mode": mode,
-            "differential_diagnoses": parsed["differential_diagnoses"],
+            "differential_diagnoses": parsed["differential_diagnoses"][:top_k],
             "reasoning_steps": parsed.get("reasoning_steps", []),
             "reasoning_summary": parsed.get("reasoning_summary", ""),
             "parse_success": parsed["parse_success"],

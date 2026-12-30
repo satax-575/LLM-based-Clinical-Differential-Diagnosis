@@ -1,60 +1,35 @@
-# Core ML & LLM
-torch>=2.1.0
-transformers>=4.40.0
-accelerate>=0.27.0
-peft>=0.10.0
-bitsandbytes>=0.43.0
-datasets>=2.18.0
-tokenizers>=0.15.0
-sentencepiece>=0.2.0
+# Cloud-Only Clinical Differential Diagnosis — Lightweight Dependencies
+# Zero local ML models: no torch, transformers, bitsandbytes, spacy, scispacy, or faiss.
 
-# Biomedical NLP
-spacy>=3.7.4
-scispacy>=0.5.4
-# Install the SciSpaCy large bio model after pip install -r requirements.txt:
-# pip install https://s3-us-west-2.amazonaws.com/ai2-s3-scispacy/releases/v0.5.4/en_core_sci_lg-0.5.4.tar.gz
+# HTTP Client for Cloud LLM APIs (Groq, OpenRouter, OpenAI-compatible)
+httpx>=0.27.0
+requests>=2.31.0
 
-# Vector Search & RAG
-faiss-cpu>=1.8.0
-sentence-transformers>=2.7.0
+# Zero-Model Retrieval (TF-IDF + Cosine Similarity) & Data
+numpy>=1.26.0
+pandas>=2.2.0
+scikit-learn>=1.4.0
+scipy>=1.13.0
 
 # FastAPI Inference & Web Server
 fastapi>=0.111.0
 uvicorn[standard]>=0.30.0
 python-multipart>=0.0.9
-httpx>=0.27.0
 slowapi>=0.1.9
 
-# Caching & Observability
+# Optional Caching & Observability
 redis>=5.0.7
 prometheus-client>=0.20.0
 
 # Clinical Demo UI
 gradio>=4.40.0
 
-# Data Processing & Math
-pandas>=2.2.0
-numpy>=1.26.0
-scikit-learn>=1.4.0
-scipy>=1.13.0
-
-# Evaluation & Metrics
-evaluate>=0.4.1
-rouge-score>=0.1.2
-nltk>=3.8.1
-
-# Configuration & Utilities
+# Configuration, Validation & Logging
 pyyaml>=6.0.1
-tqdm>=4.66.2
-loguru>=0.7.2
-jsonlines>=4.0.0
-rich>=13.7.0
 pydantic>=2.7.0
 pydantic-settings>=2.3.0
 python-dotenv>=1.0.1
-matplotlib>=3.8.0
-seaborn>=0.13.2
-plotly>=5.20.0
+loguru>=0.7.2
 
 # Testing
 pytest>=8.2.0

@@ -1,57 +1,86 @@
-# LLM-based Clinical Differential Diagnosis — .gitignore
-
-# Python
+# ── Python ───────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
+*$py.class
 *.pyo
-.venv/
-venv/
-env/
+*.pyd
+.Python
+*.egg
 *.egg-info/
 dist/
 build/
+eggs/
+*.manifest
+*.spec
+pip-log.txt
+pip-delete-this-directory.txt
+.installed.cfg
+lib/
+lib64/
 
-# Environment
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv/
+venv/
+ENV/
+env/
+.env/
+
+# ── Environment variables ─────────────────────────────────────────────────────
 .env
 !.env.example
 
-# Model weights (host on HuggingFace Hub)
-*.pth
-*.pt
+# ── HuggingFace model cache ───────────────────────────────────────────────────
+models/
 *.bin
 *.safetensors
-*.ckpt
-*.h5
-checkpoints/
-outputs/
+*.gguf
 
-# Large data & knowledge base files
-*.pkl
-*.npy
-*.npz
-*.parquet
-*.arrow
-data/raw/
-data/processed/
-data/knowledge_base/
+# ── Knowledge base index (built in <1s from JSONL) ───────────────────────────
+data/knowledge_base/kb_index/tfidf_matrix.npz
+data/knowledge_base/kb_index/vectorizer.json
+data/knowledge_base/kb_index/bm25_index.json
+data/knowledge_base/kb_index/embeddings.npy
+data/knowledge_base/kb_index/embeddings_meta.json
+data/knowledge_base/kb_index/diseases.json
+data/knowledge_base/kb_index/index_config.json
+data/knowledge_base/faiss_index/faiss.index
+data/knowledge_base/faiss_index/diseases.json
+data/knowledge_base/faiss_index/id_to_disease.pkl
+data/knowledge_base/faiss_index/index_config.json
+data/knowledge_base/faiss_index/metadata.json
 
-# Experiment tracking
-wandb/
-runs/
-mlruns/
-
-# Logs & results
-*.log
+# ── Logs, benchmarks & results ────────────────────────────────────────────────
 logs/
-results/plots/
+results/
+outputs/
+*.log
 
-# IDE
+# ── Testing & coverage ────────────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+*.cover
+.hypothesis/
+
+# ── IDE & editors ─────────────────────────────────────────────────────────────
 .vscode/
 .idea/
-
-# OS
+*.swp
+*.swo
+*~
 .DS_Store
 Thumbs.db
 
-# spaCy models (install via pip)
-en_core_sci_lg/
+# ── Jupyter notebooks ─────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ── Docker ───────────────────────────────────────────────────────────────────
+# docker-compose.override.yml  # keep committed if used for local dev overrides
+
+# ── Misc ─────────────────────────────────────────────────────────────────────
+*.tmp
+*.bak
+*.orig
+*.rej

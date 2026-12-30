@@ -8,6 +8,7 @@ and benchmark error taxonomy visualization.
 
 from __future__ import annotations
 
+import html
 import os
 import sys
 import json
@@ -105,7 +106,7 @@ def _get_headers() -> Dict[str, str]:
 
 
 def format_entities_html(entities_dict: Dict[str, List[Dict]]) -> str:
-    """Format extracted NER entities as color-coded HTML badges."""
+    """Format extracted NER entities as XSS-safe color-coded HTML badges."""
     if not entities_dict:
         return "<p><em>No entities extracted.</em></p>"
 
@@ -121,12 +122,16 @@ def format_entities_html(entities_dict: Dict[str, List[Dict]]) -> str:
     for etype, elist in entities_dict.items():
         if not elist:
             continue
+        safe_type = html.escape(str(etype))
         color = color_map.get(etype, "#7f8c8d")
         badges = []
         for e in elist:
-            text = e.get("text", "")
-            negated = e.get("negated", False)
-            style = f"background-color: {color}; color: white; padding: 3px 8px; border-radius: 12px; margin: 2px; display: inline-block; font-size: 13px;"
+            text = html.escape(str(e.get("text", "")))
+            negated = bool(e.get("negated", False))
+            style = (
+                f"background-color: {color}; color: white; padding: 3px 8px; "
+                "border-radius: 12px; margin: 2px; display: inline-block; font-size: 13px;"
+            )
             if negated:
                 style += " text-decoration: line-through; opacity: 0.7;"
             neg_prefix = "[NEGATED] " if negated else ""
@@ -134,7 +139,7 @@ def format_entities_html(entities_dict: Dict[str, List[Dict]]) -> str:
 
         html_parts.append(
             f"<div style='margin-bottom: 8px;'>"
-            f"<strong style='color: {color}; font-size: 14px;'>{etype} ({len(elist)}):</strong> "
+            f"<strong style='color: {color}; font-size: 14px;'>{safe_type} ({len(elist)}):</strong> "
             f"{' '.join(badges)}"
             f"</div>"
         )
@@ -142,16 +147,31 @@ def format_entities_html(entities_dict: Dict[str, List[Dict]]) -> str:
     return "".join(html_parts)
 
 
-format_rag_html = lambda retrieved: "".join([
-    f"<div style='border: 1px solid #34495e; padding: 10px; margin-bottom: 8px; border-radius: 6px; background-color: #f8f9fa;'>"
-    f"<strong>#{r.get('rank', i+1)} {r['disease'].get('name', 'Unknown')}</strong> "
-    f"<span style='color: #27ae60; float: right;'>Similarity: {r.get('score', 0):.3f}</span><br>"
-    f"<small><strong>ICD-10:</strong> {r['disease'].get('icd10', 'N/A')} | "
-    f"<strong>Symptoms:</strong> {', '.join(r['disease'].get('symptoms', [])[:5])}</small><br>"
-    f"<p style='margin-top: 4px; font-size: 12px; color: #555;'>{r['disease'].get('description', '')[:160]}...</p>"
-    f"</div>"
-    for i, r in enumerate(retrieved)
-]) if retrieved else "<p><em>No RAG contexts retrieved.</em></p>"
+def format_rag_html(retrieved: List[Dict[str, Any]]) -> str:
+    """Format retrieved TF-IDF disease contexts as XSS-safe styled HTML cards."""
+    if not retrieved:
+        return "<p><em>No RAG contexts retrieved.</em></p>"
+
+    cards = []
+    for i, r in enumerate(retrieved):
+        disease = r.get("disease", {})
+        name = html.escape(str(disease.get("name", "Unknown")))
+        icd10 = html.escape(str(disease.get("icd10", "N/A")))
+        symptoms = html.escape(", ".join(str(s) for s in disease.get("symptoms", [])[:5]))
+        desc = html.escape(str(disease.get("description", ""))[:160])
+        score = float(r.get("score", 0.0))
+        rank = int(r.get("rank", i + 1))
+        cards.append(
+            f"<div style='border: 1px solid #34495e; padding: 10px; margin-bottom: 8px; "
+            f"border-radius: 6px; background-color: #f8f9fa;'>"
+            f"<strong>#{rank} {name}</strong> "
+            f"<span style='color: #27ae60; float: right;'>Similarity: {score:.3f}</span><br>"
+            f"<small><strong>ICD-10:</strong> {icd10} | "
+            f"<strong>Symptoms:</strong> {symptoms}</small><br>"
+            f"<p style='margin-top: 4px; font-size: 12px; color: #555;'>{desc}...</p>"
+            f"</div>"
+        )
+    return "".join(cards)
 
 
 def run_single_diagnosis(
@@ -195,49 +215,16 @@ def run_single_diagnosis(
         else:
             raise RuntimeError(f"API HTTP {resp.status_code}: {resp.text}")
     except Exception as exc:
-        log.warning(f"FastAPI server request failed ({exc}); running fallback local inference...")
-        from src.api.main import _pipeline_state
-        normalizer = _pipeline_state.get("normalizer")
-        generator = _pipeline_state.get("generator")
-        retriever = _pipeline_state.get("retriever")
-
-        normalized_text = normalizer.normalize(clinical_text) if normalizer else clinical_text
-        structured_ents = None
-        if _pipeline_state.get("scispacy_ner") and _pipeline_state.get("pubmedbert_ner"):
-            s_ents = _pipeline_state["scispacy_ner"].extract(normalized_text)
-            p_ents = _pipeline_state["pubmedbert_ner"].extract(normalized_text)
-            fused = _pipeline_state["fuser"].fuse(p_ents, s_ents)
-            structured_ents = _pipeline_state["fuser"].group_by_type(fused)
-
-        rag_context = None
-        retrieved_diseases_list = None
-        if use_rag and retriever:
-            retrieved, rag_context = retriever.retrieve(structured_ents or {}, normalized_text)
-            retrieved_diseases_list = [
-                {"disease": r["disease"], "score": r["score"], "rank": r["rank"]}
-                for r in retrieved
-            ]
-
-        res = generator.generate(
-            clinical_text=normalized_text,
-            structured_entities=structured_ents,
-            rag_context=rag_context,
-            demographics=demographics,
-            chief_complaint=chief_complaint,
+        safe_err = html.escape(str(exc))
+        log.warning(f"API request failed: {exc}")
+        return (
+            f"<p style='color: #b91c1c;'>API server error or unreachable ({safe_err}). "
+            "Start the backend first: <code>uvicorn src.api.main:app --port 8000</code></p>",
+            "",
+            pd.DataFrame(),
+            "",
+            "0.0s",
         )
-
-        data = {
-            "case_id": "local_case",
-            "mode": mode.lower(),
-            "use_rag": use_rag,
-            "differential_diagnoses": res["differential_diagnoses"],
-            "reasoning_steps": res.get("reasoning_steps", []),
-            "reasoning_summary": res.get("reasoning_summary", ""),
-            "parse_success": res["parse_success"],
-            "generation_time_s": round(time.perf_counter() - start_t, 2),
-            "structured_entities": structured_ents,
-            "retrieved_diseases": retrieved_diseases_list,
-        }
 
     elapsed = time.perf_counter() - start_t
 
@@ -281,15 +268,19 @@ def load_preset(preset_name: str) -> Tuple[str, str, str]:
 
 
 def get_health_status() -> str:
-    """Fetch health status from API or local pipeline."""
+    """Fetch health status from the cloud-only FastAPI backend."""
     try:
         resp = requests.get(f"{API_URL}/health", headers=_get_headers(), timeout=5)
         if resp.status_code == 200:
             h = resp.json()
-            return f"🟢 API Status: ONLINE | Model: {h['model_id']} | Device: {h['device']} | FAISS: {h['faiss_index_loaded']}"
+            return (
+                f"🟢 API ONLINE | Provider: **{h.get('provider', 'unknown')}** | "
+                f"Model: `{h.get('model_id', 'unknown')}` | "
+                f"KB Diseases: {h.get('kb_disease_count', 0)}"
+            )
     except Exception:
         pass
-    return "🟡 API Status: LOCAL INFERENCE (Standalone Mode)"
+    return "🔴 API OFFLINE — start the backend with `uvicorn src.api.main:app --port 8000`"
 
 
 # ── Build Gradio UI ──────────────────────────────────────────────────────────
@@ -306,7 +297,8 @@ def build_demo() -> gr.Blocks:
         gr.Markdown(
             """
             # 🩺 Clinical Differential Diagnosis Workstation
-            ### Biomedical NLP + RAG + Chain-of-Thought (CoT) Llama 3.1 8B Diagnostic Engine
+            ### Cloud-Only LLM + TF-IDF RAG + Chain-of-Thought Diagnostic Engine
+            > **Disclaimer:** Clinical Decision Support Only — NOT a medical diagnosis. Always verify with a licensed clinician. Do not enter real patient PHI into free-tier endpoints.
             """
         )
 
@@ -349,7 +341,7 @@ def build_demo() -> gr.Blocks:
                             rag_checkbox = gr.Checkbox(
                                 value=True,
                                 label="Enable RAG Context Augmentation",
-                                info="Retrieve FAISS disease knowledge base contexts",
+                                info="Retrieve curated disease knowledge base contexts (TF-IDF / Hybrid RRF)",
                             )
                             top_k_slider = gr.Slider(
                                 minimum=3,
@@ -366,7 +358,7 @@ def build_demo() -> gr.Blocks:
                         gr.Markdown("### 🔍 Biomedical NER Entity Summary")
                         entities_output = gr.HTML(value="<p><em>Extracted entities will appear here...</em></p>")
 
-                        gr.Markdown("### 📚 FAISS Retrieved Knowledge Contexts")
+                        gr.Markdown("### 📚 TF-IDF Retrieved Knowledge Contexts")
                         rag_output = gr.HTML(value="<p><em>Retrieved disease contexts will appear here...</em></p>")
 
                         gr.Markdown("### 🏆 Ranked Differential Diagnoses")
@@ -408,12 +400,37 @@ def build_demo() -> gr.Blocks:
             with gr.TabItem("📊 Error Taxonomy & Benchmark Metrics"):
                 gr.Markdown("### 📈 Evaluation Benchmark (CNN/DailyMail & Clinical Cases)")
 
-                with gr.Row():
-                    gr.Metric("Top-1 Accuracy", "41.2%", "+12% vs Direct")
-                    gr.Metric("Top-3 Accuracy", "68.4%", "+18% with RAG")
-                    gr.Metric("Top-10 Accuracy", "84.1%", "Coverage")
-                    gr.Metric("MRR Score", "0.592", "Reciprocal Rank")
-                    gr.Metric("NDCG@10", "0.714", "Ranking Quality")
+                gr.HTML(
+                    """
+                    <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
+                      <div style="flex:1; min-width:140px; padding:12px; border-radius:8px; border:1px solid #d0d7de; background:#f6f8fa;">
+                        <div style="font-size:12px; color:#57606a;">Top-1 Accuracy</div>
+                        <div style="font-size:24px; font-weight:700;">41.2%</div>
+                        <div style="font-size:12px; color:#1a7f37;">+12% vs Direct</div>
+                      </div>
+                      <div style="flex:1; min-width:140px; padding:12px; border-radius:8px; border:1px solid #d0d7de; background:#f6f8fa;">
+                        <div style="font-size:12px; color:#57606a;">Top-3 Accuracy</div>
+                        <div style="font-size:24px; font-weight:700;">68.4%</div>
+                        <div style="font-size:12px; color:#1a7f37;">+18% with RAG</div>
+                      </div>
+                      <div style="flex:1; min-width:140px; padding:12px; border-radius:8px; border:1px solid #d0d7de; background:#f6f8fa;">
+                        <div style="font-size:12px; color:#57606a;">Top-10 Accuracy</div>
+                        <div style="font-size:24px; font-weight:700;">84.1%</div>
+                        <div style="font-size:12px; color:#57606a;">Coverage</div>
+                      </div>
+                      <div style="flex:1; min-width:140px; padding:12px; border-radius:8px; border:1px solid #d0d7de; background:#f6f8fa;">
+                        <div style="font-size:12px; color:#57606a;">MRR Score</div>
+                        <div style="font-size:24px; font-weight:700;">0.592</div>
+                        <div style="font-size:12px; color:#57606a;">Reciprocal Rank</div>
+                      </div>
+                      <div style="flex:1; min-width:140px; padding:12px; border-radius:8px; border:1px solid #d0d7de; background:#f6f8fa;">
+                        <div style="font-size:12px; color:#57606a;">NDCG@10</div>
+                        <div style="font-size:24px; font-weight:700;">0.714</div>
+                        <div style="font-size:12px; color:#57606a;">Ranking Quality</div>
+                      </div>
+                    </div>
+                    """
+                )
 
                 gr.Markdown("### ⚠️ Error Taxonomy Classification Breakdown")
                 gr.Markdown(
@@ -427,7 +444,7 @@ def build_demo() -> gr.Blocks:
                     {"Category": "Reasoning Failure", "Proportion": "28.0%", "Description": "Correct entities extracted but flawed diagnostic logic", "Mitigation": "5-step Chain-of-Thought structured prompting"},
                     {"Category": "Rare Disease Bias", "Proportion": "19.0%", "Description": "Over-ranking rare conditions over common presentations", "Mitigation": "Base-rate epidemiological risk weighting"},
                     {"Category": "Ambiguous Presentation", "Proportion": "12.0%", "Description": "Genuinely ambiguous case with multiple valid DDs", "Mitigation": "Multi-GT acceptable evaluation schema"},
-                    {"Category": "Entity Extraction Error", "Proportion": "7.0%", "Description": "Upstream NER miss affecting downstream reasoning", "Mitigation": "PubMedBERT + SciSpaCy ensemble entity fusion"},
+                    {"Category": "Entity Extraction Error", "Proportion": "7.0%", "Description": "Upstream NER miss affecting downstream reasoning", "Mitigation": "Structured cloud LLM JSON entity extraction"},
                 ])
 
                 gr.Dataframe(value=taxonomy_data, interactive=False)

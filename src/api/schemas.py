@@ -1,13 +1,19 @@
 """
 api/schemas.py
 
-Pydantic data models for the FastAPI Clinical Differential Diagnosis backend.
+Pydantic v2 request/response models for the Cloud-Only Clinical Differential Diagnosis API.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
+
+CDS_DISCLAIMER_TEXT = (
+    "Clinical Decision Support Only — NOT a medical diagnosis. Outputs are generated "
+    "by an AI model from provided text and must be verified by a licensed clinician "
+    "before any clinical decision or action."
+)
 
 
 class EntityItem(BaseModel):
@@ -29,14 +35,14 @@ class DiagnosisItem(BaseModel):
     rank: int
     diagnosis: str
     icd10: Optional[str] = None
-    likelihood: str = "unknown"  # "high" | "moderate" | "low" | "unknown"
+    likelihood: str = "unknown"
     supporting_features: List[str] = Field(default_factory=list)
     against_features: List[str] = Field(default_factory=list)
     next_steps: str = ""
 
 
 class RetrievedDisease(BaseModel):
-    """Disease retrieved from FAISS knowledge base."""
+    """Disease retrieved from the zero-model TF-IDF knowledge base."""
     disease: Dict[str, Any]
     score: float
     rank: int
@@ -46,46 +52,37 @@ class DiagnosisRequest(BaseModel):
     """Request schema for generating differential diagnosis for a clinical case."""
     clinical_text: str = Field(
         ...,
-        description="Clinical presentation, case report, or history of present illness text.",
-        example="A 45-year-old male presents with sudden onset crushing substernal chest pain radiating to left arm, accompanied by diaphoresis and nausea. BP 140/90, HR 105, ECG shows 2mm ST elevation in leads V1-V4."
+        min_length=1,
+        max_length=20000,
+        description="Clinical presentation, case report, or HPI text (max 20,000 chars).",
     )
-    demographics: Optional[str] = Field(
-        default=None,
-        description="Patient demographic summary (e.g. '45-year-old male')",
-        example="45-year-old male"
-    )
-    chief_complaint: Optional[str] = Field(
-        default=None,
-        description="Chief complaint string",
-        example="Substernal chest pain"
-    )
-    mode: str = Field(
+    demographics: Optional[str] = Field(default=None, max_length=200)
+    chief_complaint: Optional[str] = Field(default=None, max_length=500)
+    mode: Literal["cot", "direct"] = Field(
         default="cot",
-        description="Reasoning mode: 'cot' (Chain-of-Thought) or 'direct' (baseline)",
-        example="cot"
+        description="Reasoning mode: 'cot' (Chain-of-Thought) or 'direct' (baseline).",
+    )
+    use_ner: bool = Field(
+        default=True,
+        description="Run cloud LLM entity extraction (set false to halve free-tier API calls).",
     )
     use_rag: bool = Field(
         default=True,
-        description="Whether to retrieve background disease knowledge from FAISS index",
-        example=True
+        description="Retrieve background disease knowledge from TF-IDF KB index.",
     )
     use_cache: bool = Field(
         default=True,
-        description="Whether to check and update Redis/memory cache",
-        example=True
+        description="Check and update optional Redis cache.",
     )
-    top_k: int = Field(
-        default=10,
-        ge=1,
-        le=20,
-        description="Number of ranked differential diagnoses to return",
-        example=10
-    )
-    case_id: Optional[str] = Field(
-        default=None,
-        description="Optional unique identifier for tracing/logging",
-        example="case_001"
-    )
+    top_k: int = Field(default=10, ge=1, le=20)
+    case_id: Optional[str] = Field(default=None, max_length=128)
+
+    @field_validator("clinical_text")
+    @classmethod
+    def clinical_text_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("clinical_text must not be empty or whitespace-only.")
+        return v
 
 
 class DiagnosisResponse(BaseModel):
@@ -102,11 +99,14 @@ class DiagnosisResponse(BaseModel):
     retrieved_diseases: Optional[List[RetrievedDisease]] = None
     cached: bool = False
     raw_response: Optional[str] = None
+    provider: str = "unknown"
+    model_id: str = "unknown"
+    disclaimer: str = CDS_DISCLAIMER_TEXT
 
 
 class BatchDiagnosisRequest(BaseModel):
-    """Request schema for batch diagnosis generation."""
-    cases: List[DiagnosisRequest]
+    """Request schema for batch diagnosis generation (capped at 20 cases/request)."""
+    cases: List[DiagnosisRequest] = Field(..., min_length=1, max_length=20)
 
 
 class BatchDiagnosisResponse(BaseModel):
@@ -120,11 +120,12 @@ class BatchDiagnosisResponse(BaseModel):
 class HealthResponse(BaseModel):
     """API health status schema."""
     status: str
+    provider: str
     model_id: str
+    llm_configured: bool
     model_loaded: bool
-    device: str
-    quantization_4bit: bool
-    faiss_index_loaded: bool
+    kb_index_loaded: bool
+    kb_disease_count: int = 0
     redis_connected: bool
     timestamp: str
 

@@ -1,274 +1,106 @@
-# LLM-based Clinical Differential Diagnosis
+# LLM-based Clinical Differential Diagnosis (Cloud-Only v3.0)
 
-> **Self Project · November 2025 – January 2026**
+A lightweight, **zero-local-model**, production-ready clinical decision-support API that reads plain-text patient case notes and produces **ranked differential diagnoses** with ICD-10 codes, supporting/against findings, step-by-step Chain-of-Thought reasoning, and recommended next steps.
 
-I built this to explore how far a modern LLM pipeline can go when applied to one of the hardest problems in medicine — generating a ranked list of plausible diagnoses from a clinical case description. It combines biomedical NER, RAG retrieval from a curated disease knowledge base, and Llama 3.1 8B with Chain-of-Thought reasoning to produce structured, ranked differential diagnoses with supporting evidence.
-
-The result hits **Top-3 accuracy of 68%** and **NDCG@10 of 0.71** on synthetic clinical cases — and CoT reasoning alone accounts for a **+12% Top-3 improvement** over direct prompting.
+> **Disclaimer:** Clinical Decision Support Only — **NOT** a medical diagnosis. Never send real patient PHI to free-tier public APIs; use synthetic or de-identified cases for development and demos.
 
 ---
 
-## How It Works
-
-The pipeline runs in five stages every time a clinical case comes in:
+## Architecture (Zero Local Models, Zero GPU Required)
 
 ```
-Clinical Case Text
+Clinical Case Text (untrusted input)
       │
       ▼
-Text Normalization          Expands abbreviations (SOB → shortness of breath),
-& De-identification         strips PHI, segments into clinical sections
+Text Normalization          Expands medical abbreviations, strips basic PHI
       │
       ▼
-NER Ensemble                PubMedBERT-CRF + SciSpaCy running in parallel,
-                            outputs fused into a structured entity map
+Cloud LLM NER (optional)    Structured JSON entity extraction (Groq / OpenRouter)
       │
       ▼
-FAISS RAG Retrieval         Entity query → top-5 disease contexts from
-                            curated knowledge base (PubMed + UMLS)
+Zero-Model TF-IDF RAG       Pickle-free scikit-learn cosine retrieval (<5 MB RAM)
       │
       ▼
-Llama 3.1 8B                5-step Chain-of-Thought reasoning over
-CoT Reasoning               symptoms, epidemiology, diagnostic criteria
+Cloud LLM CoT Reasoning     Groq primary (free tier) → OpenRouter automatic fallback
       │
       ▼
-Ranked Differential         Top-10 diagnoses with ICD-10, likelihood,
-Diagnosis List              supporting features, and next steps
+Ranked Differential JSON    ICD-10, likelihood, evidence, reasoning, CDS disclaimer
 ```
+
+### Why Cloud-Only?
+- **No GPU, no 16 GB downloads, no CUDA/bitsandbytes headaches** — runs smoothly on any laptop.
+- **Groq primary + OpenRouter automatic failover** on rate limits (`429`), transient `5xx`, or timeouts via a single `httpx` OpenAI-compatible client (with exponential backoff + `Retry-After`).
+- **Lean dependencies** — no `torch`, `transformers`, `spacy`, `scispacy`, `faiss-cpu`, or `sentence-transformers`. Docker image drops from ~10 GB CUDA to ~250 MB `python:3.11-slim`.
+- **Safe by default** — pickle-free `.npz` + JSON index, constant-time `hmac.compare_digest` API key checks, HTTP security headers, XSS-escaped Gradio UI, prompt-injection boundaries, `max_length=20000` input cap, fail-fast `ENV=prod` startup checks, and zero-PHI logging.
 
 ---
 
-## Results
+## Quick Start (Free Tier, \$0 Budget)
 
-| Metric | Score |
-|---|---|
-| Top-1 Accuracy | 41% |
-| Top-3 Accuracy | **68%** |
-| Top-10 Accuracy | 84% |
-| MRR | 0.59 |
-| NDCG@10 | **0.71** |
-
-### Ablation — what actually moves the needle
-
-| Configuration | Top-1 | Top-3 | Top-10 | MRR |
-|---|---|---|---|---|
-| Direct (no RAG, no CoT) | 29% | 51% | 72% | 0.43 |
-| + CoT reasoning | 36% | 63% | 80% | 0.52 |
-| + RAG context (no CoT) | 34% | 58% | 78% | 0.49 |
-| **Full pipeline (CoT + RAG)** | **41%** | **68%** | **84%** | **0.59** |
-
-CoT adds **+12% Top-3**. RAG context adds **+18% diagnostic relevance** to retrieved contexts. Both together are clearly the right call.
-
-### Error breakdown
-
-| Error Type | Share | What's happening |
-|---|---|---|
-| Hallucination | 34% | LLM invents diagnoses not grounded in the symptoms |
-| Reasoning Failure | 28% | Right entities extracted, wrong clinical logic |
-| Rare Disease Bias | 19% | Model over-indexes on uncommon conditions |
-| Ambiguous Presentation | 12% | Genuinely hard cases with multiple valid differentials |
-| Entity Extraction Error | 7% | Upstream NER miss cascades into bad generation |
-
----
-
-## Project Structure
-
-```
-LLM-based Clinical Differential Diagnosis/
-├── src/
-│   ├── api/
-│   │   ├── main.py                 FastAPI server — 7 endpoints
-│   │   ├── schemas.py              Pydantic request/response models
-│   │   ├── auth.py                 API key middleware
-│   │   ├── cache.py                Redis response cache (SHA-256 keyed)
-│   │   ├── streaming.py            SSE token streaming
-│   │   └── metrics_exporter.py     Prometheus metrics
-│   ├── ner/
-│   │   ├── pubmedbert_ner.py       PubMedBERT + CRF token classifier
-│   │   └── scispacy_ner.py         SciSpaCy en_core_sci_lg pipeline
-│   ├── preprocessing/
-│   │   ├── text_normalizer.py      Abbreviation expansion, PHI removal
-│   │   └── entity_structurer.py    NER fusion and entity grouping
-│   ├── retrieval/
-│   │   ├── faiss_indexer.py        FAISS IndexFlatIP builder
-│   │   └── rag_retriever.py        Top-K disease context retrieval
-│   ├── diagnosis/
-│   │   ├── differential_generator.py  Llama 3.1 8B 4-bit inference
-│   │   ├── cot_reasoner.py            5-step CoT prompt + parser
-│   │   └── direct_reasoner.py         Direct prompting baseline
-│   ├── evaluation/
-│   │   ├── metrics.py              Top-K, MRR, NDCG@K
-│   │   └── error_taxonomy.py       Failure mode classifier
-│   └── utils/
-│       ├── config.py               YAML config loader (dot-notation)
-│       └── logger.py               loguru structured logging + log_step
-├── demo/
-│   └── app.py                      Gradio interactive demo UI
-├── data/
-│   └── knowledge_base/
-│       ├── disease_descriptions.jsonl   10 disease seed entries (extend as needed)
-│       └── faiss_index/                 Built at runtime by build_faiss_index.py
-├── scripts/
-│   ├── build_faiss_index.py        Encode disease KB → FAISS index
-│   ├── run_pipeline.py             End-to-end batch inference CLI
-│   └── evaluate.py                 Evaluation script
-├── configs/
-│   ├── pipeline_config.yaml        NER, RAG, diagnosis hyperparameters
-│   └── model_config.yaml           Model paths and quantization settings
-├── docker/
-│   ├── Dockerfile                  CUDA 12.1 + FastAPI image
-│   └── docker-compose.yml          API + Redis stack
-├── tests/
-│   ├── test_api.py
-│   ├── test_pipeline.py
-│   └── verify_imports.py
-├── conftest.py
-├── pytest.ini
-├── requirements.txt
-└── .env.example
-```
-
----
-
-## Setup
-
-### Requirements
-
-- **Python 3.11**
-- **CUDA 12.1+ GPU with 16GB+ VRAM** — needed for Llama 3.1 8B 4-bit
-- **Redis** — required, the server won't start without it
-- **Hugging Face account** with a read token and Llama 3.1 license accepted
-
-### Install
-
-```bash
-# Clone / navigate
-cd "LLM-based Clinical Differential Diagnosis"
-
-# Create virtual environment
+### 1. Install
+```powershell
 python -m venv .venv
-.venv\Scripts\activate     # Windows
-# source .venv/bin/activate  # Linux/Mac
-
-# Install Python dependencies
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-
-# Install the SciSpaCy biomedical model (not on PyPI)
-pip install https://s3-us-west-2.amazonaws.com/ai2-s3-scispacy/releases/v0.5.4/en_core_sci_lg-0.5.4.tar.gz
-
-# Copy and fill in the environment file
-cp .env.example .env
-# Edit .env — at minimum set: HF_TOKEN, REDIS_URL, API_KEY
 ```
 
-### Environment Variables
+### 2. Configure `.env`
+```powershell
+copy .env.example .env
+```
+Set your free API keys in `.env`:
+- **Primary (Groq):** free key at https://console.groq.com/keys → `GROQ_API_KEY=gsk_...`
+- **Fallback (OpenRouter):** free key at https://openrouter.ai/keys → `OPENROUTER_API_KEY=sk-or-v1-...`
+- **Offline demo (no key):** set `LLM_PROVIDER=mock`
 
-```bash
-# .env — copy from .env.example and fill in
-
-HF_TOKEN=hf_xxxxxxxxxxxxxxxx          # Required — Hugging Face token
-BASE_MODEL_NAME=meta-llama/Meta-Llama-3.1-8B-Instruct
-REDIS_URL=redis://localhost:6379       # Required — Redis must be reachable
-API_KEY=your_secret_key_here          # Required for endpoint authentication
-LOG_LEVEL=INFO
+### 3. Build the Zero-Model KB Index (<1 second)
+```powershell
+python scripts/build_kb_index.py
 ```
 
-> You must accept the Llama 3.1 license at https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct before the model will download.
-
-### Build the FAISS Knowledge Base
-
-This only needs to run once. It encodes the disease descriptions and saves a FAISS index to disk:
-
-```bash
-python scripts/build_faiss_index.py \
-    --data data/knowledge_base/disease_descriptions.jsonl \
-    --model pritamdeka/S-PubMedBert-MS-MARCO \
-    --output data/knowledge_base/faiss_index/
-```
-
----
-
-## Running the API
-
-```bash
-# Start Redis first
-redis-server
-
-# Start the FastAPI inference server
+### 4. Start the API & Demo UI
+```powershell
+# API server (http://localhost:8000/docs)
 uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 
-# Or with Docker (GPU passthrough required)
-cd docker && docker compose up --build
+# Optional Gradio UI (http://localhost:7860)
+python src/demo/app.py
+
+# Or full stack with Docker (Redis + API + Gradio + Prometheus + Grafana, no GPU)
+docker compose -f docker/docker-compose.yml up --build -d
 ```
 
-### Quick Test
+---
 
-```bash
-# Health check
-curl http://localhost:8000/health
-
-# Generate a differential diagnosis
-curl -X POST http://localhost:8000/diagnose \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: your_secret_key_here" \
-  -d '{
-    "clinical_text": "A 58-year-old male with sudden onset crushing substernal chest pain radiating to the left arm. BP 150/95, HR 110, diaphoresis. ECG shows 3mm ST elevation in V2-V4. Troponin I elevated at 2.1.",
-    "demographics": "58-year-old male",
-    "chief_complaint": "Chest pain",
-    "mode": "cot",
-    "use_rag": true,
-    "top_k": 10
-  }'
-```
-
-### API Endpoints
+## API Endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/health` | Model, Redis, and FAISS status |
-| `POST` | `/diagnose` | Single case differential diagnosis |
-| `POST` | `/diagnose/stream` | SSE token-by-token streaming |
-| `POST` | `/diagnose/batch` | Multiple cases in one call |
-| `GET` | `/metrics` | Latency percentiles and cache stats |
-| `GET` | `/metrics/prometheus` | Prometheus text-format metrics |
-| `DELETE` | `/cache` | Flush Redis cache |
+| `GET` | `/health/live` | Kubernetes liveness probe |
+| `GET` | `/health/ready` | Kubernetes readiness probe |
+| `GET` | `/health` | Detailed provider, KB, and Redis status |
+| `POST` | `/diagnose` | Single differential diagnosis (`use_ner=false` halves API quota) |
+| `POST` | `/diagnose/stream` | Real-time SSE token streaming from cloud LLM |
+| `POST` | `/diagnose/batch` | Up to 20 cases with per-case error isolation |
+| `GET` | `/metrics` | JSON counters & cache stats |
+| `GET` | `/metrics/prometheus` | Prometheus text metrics |
+| `DELETE` | `/cache` | Flush optional Redis cache |
 
 ---
 
-## Gradio Demo
+## Production Safety Gates (`ENV=prod`)
 
-```bash
-python demo/app.py
-# Opens at http://localhost:7860
-```
+When `ENV=prod`, startup **fails fast** unless:
+- `API_KEY` is non-empty (enforced with constant-time comparison)
+- `CORS_ORIGINS` contains no wildcard `*`
+- `LLM_PROVIDER` is not `mock`
+- At least one cloud LLM API key is configured
 
 ---
 
 ## Tests
 
-```bash
-# Verify imports and basic pipeline logic (no GPU needed)
+```powershell
 python tests/verify_imports.py
-
-# Run full test suite
-pytest
-
-# Skip GPU-dependent tests
-pytest -m "not gpu"
+pytest tests/ -v --cov=src
 ```
-
----
-
-## Tech Stack
-
-| Component | Technology |
-|---|---|
-| LLM | Llama 3.1 8B Instruct (4-bit NF4 via bitsandbytes) |
-| BERT NER | PubMedBERT + CRF (microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract) |
-| Biomedical NLP | SciSpaCy en_core_sci_lg |
-| Embedding / RAG | pritamdeka/S-PubMedBert-MS-MARCO + FAISS |
-| API Server | FastAPI + uvicorn + slowapi |
-| Caching | Redis (async, SHA-256 keyed, TTL=1h) |
-| Observability | Prometheus + loguru |
-| Demo | Gradio |
-| Deployment | Docker + NVIDIA Container Toolkit |

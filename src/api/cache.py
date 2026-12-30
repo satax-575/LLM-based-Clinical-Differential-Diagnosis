@@ -3,7 +3,8 @@ api/cache.py
 
 Response caching layer using Redis.
 Caches generated differential diagnoses by SHA-256 hash of input text & params.
-Redis is a hard dependency — the server will not start without a working connection.
+Optional dependency — degrades gracefully to uncached inference on connection or
+transient Redis errors.
 """
 
 from __future__ import annotations
@@ -84,7 +85,11 @@ class ResponseCache:
         use_rag: bool,
         top_k: int,
     ) -> Optional[Dict[str, Any]]:
-        """Retrieve cached response if available."""
+        """Retrieve cached response if available. Returns None on miss or Redis error."""
+        if not self._client:
+            self.misses += 1
+            return None
+
         key = self._make_key(clinical_text, mode, use_rag, top_k)
         try:
             val = await self._client.get(key)
@@ -95,8 +100,9 @@ class ResponseCache:
                 data["cached"] = True
                 return data
         except Exception as exc:
-            log.error(f"Redis GET error: {exc}")
-            raise
+            log.warning(f"Redis GET error (degrading to uncached inference): {exc}")
+            self.misses += 1
+            return None
 
         self.misses += 1
         return None
@@ -109,7 +115,10 @@ class ResponseCache:
         top_k: int,
         response_data: Dict[str, Any],
     ) -> bool:
-        """Cache response data."""
+        """Cache response data. Returns False on Redis error."""
+        if not self._client:
+            return False
+
         key = self._make_key(clinical_text, mode, use_rag, top_k)
         payload = json.dumps(response_data)
         try:
@@ -117,11 +126,14 @@ class ResponseCache:
             log.debug(f"Cached response in Redis key={key[:16]} ttl={self.ttl}s")
             return True
         except Exception as exc:
-            log.error(f"Redis SET error: {exc}")
-            raise
+            log.warning(f"Redis SET error (continuing without caching): {exc}")
+            return False
 
     async def flush(self) -> int:
-        """Flush cache."""
+        """Flush cache. Returns 0 if disconnected or on Redis error."""
+        if not self._client:
+            return 0
+
         try:
             keys = await self._client.keys("dx_cache:*")
             count = await self._client.delete(*keys) if keys else 0
@@ -130,8 +142,8 @@ class ResponseCache:
             log.info(f"Flushed {count} cache keys")
             return count
         except Exception as exc:
-            log.error(f"Redis flush error: {exc}")
-            raise
+            log.warning(f"Redis flush error: {exc}")
+            return 0
 
     def get_metrics(self) -> Dict[str, Any]:
         """Return cache hit/miss statistics."""

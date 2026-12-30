@@ -47,6 +47,12 @@ if PROMETHEUS_AVAILABLE:
         ["mode"],
     )
 
+    LLM_FAILOVERS_TOTAL = Counter(
+        "clinical_llm_failovers_total",
+        "Total cloud LLM provider failovers",
+        ["from_provider", "to_provider", "reason"],
+    )
+
     # ── Histogram Metrics ────────────────────────────────────────────────────
     DIAGNOSIS_LATENCY_SECONDS = Histogram(
         "clinical_diagnosis_latency_seconds",
@@ -57,7 +63,7 @@ if PROMETHEUS_AVAILABLE:
 
     RAG_RETRIEVAL_LATENCY_SECONDS = Histogram(
         "clinical_rag_retrieval_latency_seconds",
-        "FAISS RAG vector search latency in seconds",
+        "RAG knowledge base retrieval latency in seconds",
         buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
     )
 
@@ -79,9 +85,9 @@ if PROMETHEUS_AVAILABLE:
         "Number of currently active in-flight requests",
     )
 
-    FAISS_INDEX_SIZE = Gauge(
-        "clinical_faiss_index_vectors",
-        "Number of disease vectors in FAISS index",
+    KB_INDEX_SIZE = Gauge(
+        "clinical_kb_index_diseases",
+        "Number of disease entries loaded in the RAG knowledge base index",
     )
 
 
@@ -116,6 +122,19 @@ def record_request(
             PARSE_ERRORS_TOTAL.labels(mode=mode).inc()
     except Exception as exc:
         log.error(f"Failed to record Prometheus request metric: {exc}")
+
+
+def record_llm_failover(from_provider: str, to_provider: str, reason: str):
+    """Record a cloud LLM provider failover event."""
+    if PROMETHEUS_AVAILABLE:
+        try:
+            LLM_FAILOVERS_TOTAL.labels(
+                from_provider=from_provider,
+                to_provider=to_provider,
+                reason=reason,
+            ).inc()
+        except Exception:
+            pass
 
 
 def record_cache_hit(cache_type: str = "redis"):

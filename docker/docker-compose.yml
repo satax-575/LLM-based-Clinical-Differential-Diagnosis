@@ -1,19 +1,18 @@
 # ============================================================
-# Docker Compose — Clinical Differential Diagnosis Production Stack
+# Docker Compose — Cloud-Only Clinical Differential Diagnosis
+# Zero GPU required — runs smoothly on any laptop or small VPS.
 # ============================================================
-
-version: "3.9"
 
 services:
 
-  # ── Redis Cache ──────────────────────────────────────────
+  # ── Optional Redis Cache & Distributed Rate Limits ───────
   redis:
     image: redis:7.2-alpine
     container_name: clinical-redis
     restart: unless-stopped
     ports:
       - "6379:6379"
-    command: redis-server --appendonly yes --maxmemory 2gb --maxmemory-policy allkeys-lru
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     volumes:
       - redis-data:/data
     healthcheck:
@@ -24,7 +23,7 @@ services:
     networks:
       - clinical-network
 
-  # ── FastAPI Inference Backend ────────────────────────────
+  # ── FastAPI Inference Backend (Cloud LLM + TF-IDF RAG) ───
   api:
     build:
       context: ..
@@ -34,13 +33,21 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - HF_TOKEN=${HF_TOKEN}
-      - API_KEY=${API_KEY}
+      - ENV=${ENV:-dev}
+      - LLM_PROVIDER=${LLM_PROVIDER:-auto}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-120b}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-nvidia/nemotron-3-ultra-550b-a55b:free}
+      - API_KEY=${API_KEY:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:7860,http://localhost:3000,http://localhost:8000}
+      - METRICS_PUBLIC=${METRICS_PUBLIC:-true}
       - REDIS_URL=redis://redis:6379
       - API_HOST=0.0.0.0
       - API_PORT=8000
-      - LOG_LEVEL=info
-      - CUDA_VISIBLE_DEVICES=0
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -48,20 +55,13 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
     networks:
       - clinical-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 15s
-      start_period: 120s
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health/ready"]
+      interval: 20s
+      timeout: 10s
+      start_period: 20s
       retries: 3
 
   # ── Gradio Demo UI ────────────────────────────────────────
@@ -75,7 +75,7 @@ services:
       - "7860:7860"
     environment:
       - API_URL=http://api:8000
-      - API_KEY=${API_KEY}
+      - API_KEY=${API_KEY:-}
       - GRADIO_PORT=7860
     command: ["python", "src/demo/app.py"]
     depends_on:
@@ -112,8 +112,15 @@ services:
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
       - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=false
     volumes:
       - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/api/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
     depends_on:
       - prometheus
     networks:

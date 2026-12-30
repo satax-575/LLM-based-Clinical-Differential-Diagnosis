@@ -124,6 +124,8 @@ def top_k_accuracy(
         Top-K accuracy in [0, 1].
     """
     assert len(predictions) == len(ground_truths), "Length mismatch"
+    if not predictions:
+        return 0.0
     correct = 0
     for preds, gt in zip(predictions, ground_truths):
         rank = get_rank(preds[:k], gt, fuzzy=fuzzy)
@@ -160,6 +162,8 @@ def mean_reciprocal_rank(
         MRR in [0, 1].
     """
     rr_scores = []
+    if not predictions:
+        return 0.0
     for preds, gt in zip(predictions, ground_truths):
         rank = get_rank(preds[:max_rank], gt, fuzzy=fuzzy)
         rr_scores.append(1.0 / rank if rank is not None else 0.0)
@@ -208,6 +212,8 @@ def ndcg_at_k(
         NDCG@K in [0, 1].
     """
     ndcg_scores = []
+    if not predictions:
+        return 0.0
     for preds, gt in zip(predictions, ground_truths):
         gts = [gt] if isinstance(gt, str) else gt
         # Binary relevance vector
@@ -230,6 +236,8 @@ def precision_at_k(
 ) -> float:
     """Compute Precision@K = fraction of top-K predictions that are relevant."""
     p_scores = []
+    if not predictions:
+        return 0.0
     for preds, gt in zip(predictions, ground_truths):
         gts = [gt] if isinstance(gt, str) else gt
         top_k = preds[:k]
@@ -340,6 +348,11 @@ def evaluate_from_files(
     # Align by case ID
     common_ids = sorted(set(preds_by_id) & set(gt_by_id))
     log.info(f"Evaluating {len(common_ids)} cases (pred={len(preds_by_id)}, gt={len(gt_by_id)})")
+    if not common_ids:
+        raise ValueError(
+            f"No overlapping case_ids between {predictions_path} "
+            f"({len(preds_by_id)} records) and {ground_truth_path} ({len(gt_by_id)} records)."
+        )
 
     predictions = [preds_by_id[cid] for cid in common_ids]
     ground_truths = [gt_by_id[cid] for cid in common_ids]
