@@ -9,11 +9,19 @@ into the prompt.
 
 from __future__ import annotations
 
+import contextvars
 import re
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from src.retrieval.tfidf_retriever import TFIDFRetriever
 from src.utils.logger import get_logger
+
+_last_retrieval_mode: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "rag_last_retrieval_mode", default="none"
+)
+_last_fallback_reason: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "rag_last_fallback_reason", default=None
+)
 
 
 class DiseaseIndexer(Protocol):
@@ -197,6 +205,14 @@ class RAGRetriever:
 
         return "\n".join(lines)
 
+    @property
+    def last_retrieval_mode(self) -> str:
+        return _last_retrieval_mode.get()
+
+    @property
+    def last_fallback_reason(self) -> Optional[str]:
+        return _last_fallback_reason.get()
+
     def retrieve(
         self,
         structured_entities: Dict[str, List[Dict[str, Any]]],
@@ -232,11 +248,18 @@ class RAGRetriever:
             )
             query = patient_text[:500]
 
-        results = self.indexer.search(query, top_k=self.top_k)
-
-        # Fallback if entity-only query yielded zero lexical hits
-        if not results and patient_text:
-            results = self.indexer.search(patient_text[:800], top_k=self.top_k)
+        if hasattr(self.indexer, "search_with_diagnostics") and callable(self.indexer.search_with_diagnostics):
+            results, diag = self.indexer.search_with_diagnostics(query, top_k=self.top_k)
+            if not results and patient_text:
+                results, diag = self.indexer.search_with_diagnostics(patient_text[:800], top_k=self.top_k)
+            _last_retrieval_mode.set(str(diag.get("mode", "hybrid")))
+            _last_fallback_reason.set(diag.get("fallback_reason"))
+        else:
+            results = self.indexer.search(query, top_k=self.top_k)
+            if not results and patient_text:
+                results = self.indexer.search(patient_text[:800], top_k=self.top_k)
+            _last_retrieval_mode.set(type(self.indexer).__name__.replace("Retriever", "").lower())
+            _last_fallback_reason.set(None)
 
         context_blocks = []
         retrieved_diseases = []

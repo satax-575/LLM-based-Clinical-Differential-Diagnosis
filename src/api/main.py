@@ -47,6 +47,7 @@ from src.api.metrics_exporter import (
     record_ner_latency,
     record_rag_latency,
     record_request,
+    record_retrieval_fallback,
 )
 from src.api.schemas import (
     BatchDiagnosisRequest,
@@ -65,7 +66,12 @@ from src.diagnosis.differential_generator import DifferentialDiagnosisGenerator
 from src.llm.client import CloudLLMClient, LLMError, LLMRateLimitError
 from src.ner.llm_ner import LLMClinicalNER
 from src.preprocessing.text_normalizer import TextNormalizer
-from src.retrieval.hybrid_retriever import BM25Retriever, GeminiEmbeddingClient, HybridRetriever
+from src.retrieval.hybrid_retriever import (
+    BM25Retriever,
+    CohereEmbeddingClient,
+    GeminiEmbeddingClient,
+    HybridRetriever,
+)
 from src.retrieval.rag_retriever import RAGRetriever
 from src.retrieval.tfidf_retriever import TFIDFRetriever
 from src.utils.config import load_pipeline_config
@@ -114,17 +120,50 @@ def _load_or_build_kb_index(settings: Settings, top_k: int) -> tuple[Optional[ob
                 api_key=settings.gemini_api_key,
                 model=settings.embedding_model,
             )
+            cohere_client = (
+                CohereEmbeddingClient(
+                    api_key=settings.cohere_api_key,
+                    model=settings.cohere_embed_model,
+                )
+                if settings.cohere_api_key
+                else None
+            )
             indexer = HybridRetriever.load(
                 str(index_dir),
                 embedding_client=emb_client,
                 expected_model=settings.embedding_model,
+                backup_embedding_client=cohere_client,
+                backup_provider="cohere",
+                expected_backup_model=settings.cohere_embed_model if cohere_client else None,
+                strict_dense=settings.hybrid_strict,
                 rrf_k=settings.rrf_k,
                 sparse_weight=settings.hybrid_sparse_weight,
                 dense_weight=settings.hybrid_dense_weight,
             )
-            log.info(f"Loaded HybridRetriever (dense_ready={indexer.dense_ready}, rrf_k={settings.rrf_k}).")
+            # Tier 3 fallback slot (e.g., Cohere embed-v5.0-fast, own precomputed .npy matrix)
+            if settings.cohere_api_key and settings.cohere_fallback_embed_model:
+                cohere_fast_client = CohereEmbeddingClient(
+                    api_key=settings.cohere_api_key,
+                    model=settings.cohere_fallback_embed_model,
+                )
+                slot3 = HybridRetriever.load_fallback_slot(
+                    str(index_dir),
+                    provider_tag="cohere_fast",
+                    client=cohere_fast_client,
+                    expected_model=settings.cohere_fallback_embed_model,
+                    n_diseases=indexer.ntotal,
+                )
+                if slot3 is not None:
+                    indexer.register_fallback_slot(slot3)
+            log.info(
+                f"Loaded HybridRetriever (primary_ready={indexer.dense_ready}, "
+                f"fallback_slots={[(s.provider, s.model) for s in indexer.fallback_slots]}, "
+                f"strict={settings.hybrid_strict})."
+            )
             return indexer, RAGRetriever(indexer=indexer, top_k=top_k)
         except Exception as exc:
+            if settings.hybrid_strict:
+                raise
             log.warning(f"Hybrid index load failed ({exc}); falling back to TF-IDF/BM25.")
 
     if mode == "bm25" and (index_dir / "bm25_index.json").exists():
@@ -363,9 +402,11 @@ async def _run_diagnosis(req: DiagnosisRequest) -> DiagnosisResponse:
             except Exception as exc:
                 log.warning(f"NER extraction failed ({type(exc).__name__}); continuing without entities.")
 
-        # 3. Zero-model TF-IDF RAG Retrieval
+        # 3. RAG Retrieval (Hybrid Gemini -> Cohere -> Loud BM25 fallback / strict 503)
         rag_context: Optional[str] = None
         retrieved_diseases_list: Optional[List[RetrievedDisease]] = None
+        retrieval_mode = "none"
+        retrieval_fallback_reason: Optional[str] = None
         retriever = _pipeline_state.get("retriever")
         if req.use_rag and retriever:
             rag_start = time.perf_counter()
@@ -374,13 +415,31 @@ async def _run_diagnosis(req: DiagnosisRequest) -> DiagnosisResponse:
                     structured_entities=structured_entities or {},
                     patient_text=normalized_text,
                 )
+                raw_mode = getattr(retriever, "last_retrieval_mode", "hybrid")
+                retrieval_mode = raw_mode if isinstance(raw_mode, str) else "hybrid"
+                raw_reason = getattr(retriever, "last_fallback_reason", None)
+                retrieval_fallback_reason = raw_reason if isinstance(raw_reason, str) else None
+                if retrieval_fallback_reason:
+                    record_retrieval_fallback("hybrid", retrieval_mode, retrieval_fallback_reason.split(":")[0])
                 retrieved_diseases_list = [
                     RetrievedDisease(disease=item["disease"], score=item["score"], rank=item["rank"])
                     for item in retrieved
                 ]
                 record_rag_latency(time.perf_counter() - rag_start)
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "strict mode" in msg or "Server overloaded" in msg:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Server overloaded — all retrieval embedding models are currently unavailable. Please try again after some time.",
+                    ) from exc
+                log.warning(f"RAG retrieval failed ({type(exc).__name__}); continuing without context.")
+                retrieval_mode = "error_skipped"
+                retrieval_fallback_reason = msg
             except Exception as exc:
                 log.warning(f"RAG retrieval failed ({type(exc).__name__}); continuing without context.")
+                retrieval_mode = "error_skipped"
+                retrieval_fallback_reason = str(exc)
 
         # 4. Cloud LLM differential generation
         generator = _pipeline_state.get("generator")
@@ -447,6 +506,8 @@ async def _run_diagnosis(req: DiagnosisRequest) -> DiagnosisResponse:
                 rank=dx["rank"],
                 diagnosis=dx["diagnosis"],
                 icd10=dx.get("icd10"),
+                icd10_status=dx.get("icd10_status"),
+                icd10_official_desc=dx.get("icd10_official_desc"),
                 likelihood=dx.get("likelihood", "unknown"),
                 supporting_features=dx.get("supporting_features", []),
                 against_features=dx.get("against_features", []),
@@ -473,6 +534,8 @@ async def _run_diagnosis(req: DiagnosisRequest) -> DiagnosisResponse:
             raw_response=result.get("raw_response"),
             provider=provider if isinstance(provider, str) else "unknown",
             model_id=model_id if isinstance(model_id, str) else "unknown",
+            retrieval_mode=retrieval_mode,
+            retrieval_fallback_reason=retrieval_fallback_reason,
             disclaimer=CDS_DISCLAIMER_TEXT,
         )
 
@@ -512,9 +575,12 @@ async def _run_diagnosis(req: DiagnosisRequest) -> DiagnosisResponse:
 
 @app.post("/diagnose", response_model=DiagnosisResponse, tags=["Inference"])
 @_rate_limit("60/minute")
-async def generate_differential_diagnosis(request: Request, req: DiagnosisRequest):
-    """Generate a ranked differential diagnosis via cloud LLM + TF-IDF RAG."""
-    return await _run_diagnosis(req)
+async def generate_differential_diagnosis(request: Request, response: Response, req: DiagnosisRequest):
+    """Generate a ranked differential diagnosis via cloud LLM + Hybrid RAG."""
+    result = await _run_diagnosis(req)
+    response.headers["X-Retrieval-Mode"] = result.retrieval_mode
+    response.headers["X-LLM-Provider"] = result.provider
+    return result
 
 
 @app.post("/diagnose/stream", tags=["Inference"])
@@ -543,6 +609,14 @@ async def generate_differential_diagnosis_stream(request: Request, req: Diagnosi
                 structured_entities=structured_entities or {},
                 patient_text=normalized_text,
             )
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "strict mode" in msg or "Server overloaded" in msg:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Server overloaded — all retrieval embedding models are currently unavailable. Please try again after some time.",
+                ) from exc
+            log.warning(f"Stream RAG failed ({type(exc).__name__}); continuing without context.")
         except Exception as exc:
             log.warning(f"Stream RAG failed ({type(exc).__name__}); continuing without context.")
 

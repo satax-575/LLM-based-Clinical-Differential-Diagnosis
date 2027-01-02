@@ -24,8 +24,9 @@ import os
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 import httpx
 import numpy as np
@@ -36,7 +37,32 @@ from src.utils.logger import get_logger
 log = get_logger("retrieval.hybrid_retriever")
 
 DEFAULT_EMBEDDING_MODEL = "models/gemini-embedding-001"
+DEFAULT_COHERE_EMBED_MODEL = "embed-v5.0-pro"
+DEFAULT_COHERE_FALLBACK_EMBED_MODEL = "embed-v5.0-fast"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+COHERE_EMBED_URL = "https://api.cohere.com/v2/embed"
+
+
+@dataclass(frozen=True)
+class EmbeddingSlot:
+    """Single precomputed dense embedding fallback slot (own isolated vector space)."""
+
+    provider: str
+    model: str
+    client: "EmbeddingClient"
+    embeddings: np.ndarray
+
+
+class EmbeddingClient(Protocol):
+    """Pluggable cloud embedding provider contract (Gemini, Cohere, Jina, etc.)."""
+
+    provider_name: str
+    model: str
+
+    @property
+    def configured(self) -> bool: ...
+    def embed_query(self, text: str) -> np.ndarray: ...
+    def embed_documents(self, texts: List[str]) -> np.ndarray: ...
 
 _STOP_WORDS = frozenset({
     "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
@@ -229,6 +255,8 @@ class BM25Retriever:
 class GeminiEmbeddingClient:
     """Minimal httpx REST client for Google Gemini embedding models (no extra SDK)."""
 
+    provider_name = "gemini"
+
     def __init__(
         self,
         api_key: str,
@@ -315,6 +343,93 @@ class GeminiEmbeddingClient:
         return _l2_normalize_rows(np.asarray(all_vecs, dtype=np.float32))
 
 
+class CohereEmbeddingClient:
+    """Minimal httpx REST client for Cohere v2 embeddings (independent cloud Tier 2 backup)."""
+
+    provider_name = "cohere"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = DEFAULT_COHERE_EMBED_MODEL,
+        timeout_s: float = 20.0,
+    ):
+        self.api_key = (api_key or "").strip()
+        self.model = model.strip()
+        self.timeout_s = timeout_s
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key)
+
+    def embed_query(self, text: str) -> np.ndarray:
+        if not self.configured:
+            raise RuntimeError("COHERE_API_KEY is not configured for backup embeddings.")
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "texts": [text[:4000]],
+            "input_type": "search_query",
+            "embedding_types": ["float"],
+        }
+        with httpx.Client(timeout=self.timeout_s) as client:
+            resp = client.post(COHERE_EMBED_URL, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+        return _l2_normalize_rows(np.asarray(data["embeddings"]["float"][0], dtype=np.float32))
+
+    def embed_documents(
+        self,
+        texts: List[str],
+        batch_size: int = 48,
+        max_retries: int = 5,
+        inter_batch_delay_s: float = 0.6,
+    ) -> np.ndarray:
+        if not self.configured:
+            raise RuntimeError("COHERE_API_KEY is not configured for backup embeddings.")
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        all_vecs: List[List[float]] = []
+        with httpx.Client(timeout=max(self.timeout_s, 45.0)) as client:
+            for start in range(0, len(texts), batch_size):
+                chunk = [t[:4000] for t in texts[start:start + batch_size]]
+                payload = {
+                    "model": self.model,
+                    "texts": chunk,
+                    "input_type": "search_document",
+                    "embedding_types": ["float"],
+                }
+                data = None
+                for attempt in range(max_retries + 1):
+                    resp = client.post(COHERE_EMBED_URL, json=payload, headers=headers)
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                        ra = resp.headers.get("Retry-After")
+                        wait_s = min(float(ra), 30.0) if (ra and ra.replace(".", "", 1).isdigit()) else min(2.0 * (2 ** attempt), 30.0)
+                        log.warning(f"Cohere embed batch HTTP {resp.status_code} (attempt {attempt + 1}); waiting {wait_s:.1f}s...")
+                        time.sleep(wait_s)
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
+                assert data is not None
+                vecs = data["embeddings"]["float"]
+                if len(vecs) != len(chunk):
+                    raise RuntimeError(f"Cohere count mismatch: sent {len(chunk)}, got {len(vecs)}")
+                all_vecs.extend(vecs)
+                if start + batch_size < len(texts) and inter_batch_delay_s > 0:
+                    time.sleep(inter_batch_delay_s)
+
+        return _l2_normalize_rows(np.asarray(all_vecs, dtype=np.float32))
+
+
 def reciprocal_rank_fusion(
     ranked_lists: List[Tuple[List[int], float]],
     rrf_k: int = 60,
@@ -352,8 +467,14 @@ class HybridRetriever:
         self,
         bm25: BM25Retriever,
         embeddings: Optional[np.ndarray] = None,
-        embedding_client: Optional[GeminiEmbeddingClient] = None,
+        embedding_client: Optional[EmbeddingClient] = None,
         embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+        backup_embeddings: Optional[np.ndarray] = None,
+        backup_embedding_client: Optional[EmbeddingClient] = None,
+        backup_model: Optional[str] = None,
+        backup_provider: str = "cohere",
+        fallback_slots: Optional[List[EmbeddingSlot]] = None,
+        strict_dense: bool = False,
         rrf_k: int = 60,
         sparse_weight: float = 1.0,
         dense_weight: float = 1.0,
@@ -366,6 +487,10 @@ class HybridRetriever:
             embedding_model if embedding_model.startswith("models/") else f"models/{embedding_model}"
         )
         self.embedding_client = embedding_client
+        self.backup_embedding_client = backup_embedding_client
+        self.backup_model = backup_model
+        self.backup_provider = backup_provider
+        self.strict_dense = strict_dense
         self.rrf_k = rrf_k
         self.sparse_weight = sparse_weight
         self.dense_weight = dense_weight
@@ -382,6 +507,89 @@ class HybridRetriever:
         else:
             self.embeddings = None
 
+        if backup_embeddings is not None and backup_embeddings.size > 0:
+            barr = np.asarray(backup_embeddings, dtype=np.float32)
+            if barr.ndim != 2 or barr.shape[0] != len(self.diseases):
+                raise ValueError(
+                    f"Backup embedding shape mismatch: got {barr.shape}, expected ({len(self.diseases)}, dim)"
+                )
+            self.backup_embeddings: Optional[np.ndarray] = _l2_normalize_rows(barr)
+        else:
+            self.backup_embeddings = None
+
+        # Ordered N-tier fallback slot list (backward-compatible with backup_* kwargs)
+        self.fallback_slots: List[EmbeddingSlot] = []
+        if (
+            self.backup_embeddings is not None
+            and self.backup_embedding_client is not None
+            and self.backup_model
+        ):
+            self.fallback_slots.append(
+                EmbeddingSlot(
+                    provider=self.backup_provider,
+                    model=self.backup_model,
+                    client=self.backup_embedding_client,
+                    embeddings=self.backup_embeddings,
+                )
+            )
+        if fallback_slots:
+            for slot in fallback_slots:
+                self.register_fallback_slot(slot)
+
+    def register_fallback_slot(self, slot: EmbeddingSlot) -> None:
+        """Validate and append an additional fallback embedding slot (e.g., Tier 3)."""
+        arr = np.asarray(slot.embeddings, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[0] != len(self.diseases):
+            raise ValueError(
+                f"Fallback slot '{slot.provider}' shape mismatch: got {arr.shape}, "
+                f"expected ({len(self.diseases)}, dim)"
+            )
+        norm_slot = EmbeddingSlot(
+            provider=slot.provider,
+            model=slot.model,
+            client=slot.client,
+            embeddings=_l2_normalize_rows(arr),
+        )
+        self.fallback_slots.append(norm_slot)
+
+    @staticmethod
+    def load_fallback_slot(
+        index_dir: str,
+        provider_tag: str,
+        client: "EmbeddingClient",
+        expected_model: Optional[str] = None,
+        n_diseases: Optional[int] = None,
+    ) -> Optional[EmbeddingSlot]:
+        """Load a precomputed `embeddings_{provider_tag}.npy` fallback slot with strict checks."""
+        path = Path(index_dir)
+        b_emb_path = path / f"embeddings_{provider_tag}.npy"
+        b_meta_path = path / f"embeddings_{provider_tag}_meta.json"
+        if not (b_emb_path.exists() and b_meta_path.exists()):
+            return None
+        bmeta = json.loads(b_meta_path.read_text(encoding="utf-8"))
+        model_name = bmeta["model"]
+        if expected_model and model_name != expected_model:
+            raise ValueError(
+                f"Fallback '{provider_tag}' model mismatch: index built with '{model_name}', "
+                f"expected '{expected_model}'."
+            )
+        barr = np.load(str(b_emb_path))
+        expected_rows = n_diseases if n_diseases is not None else int(bmeta["n_diseases"])
+        if barr.ndim != 2 or barr.shape[0] != expected_rows or barr.shape[1] != int(bmeta["dim"]):
+            raise ValueError(
+                f"Fallback '{provider_tag}' integrity failure: shape={barr.shape}, "
+                f"expected=({expected_rows}, {bmeta['dim']})"
+            )
+        log.info(
+            f"Loaded fallback dense slot | provider={provider_tag} | model={model_name} | dim={barr.shape[1]}"
+        )
+        return EmbeddingSlot(
+            provider=provider_tag,
+            model=model_name,
+            client=client,
+            embeddings=_l2_normalize_rows(barr),
+        )
+
     @property
     def ntotal(self) -> int:
         return len(self.diseases)
@@ -393,6 +601,15 @@ class HybridRetriever:
             and self.embeddings.shape[0] == len(self.diseases)
             and self.embedding_client is not None
             and self.embedding_client.configured
+        )
+
+    @property
+    def backup_dense_ready(self) -> bool:
+        return (
+            self.backup_embeddings is not None
+            and self.backup_embeddings.shape[0] == len(self.diseases)
+            and self.backup_embedding_client is not None
+            and self.backup_embedding_client.configured
         )
 
     @classmethod
@@ -496,7 +713,9 @@ class HybridRetriever:
         dense_rank_map: Dict[int, int] = {}
         mode = "lexical_fallback"
         fallback_reason: Optional[str] = None
+        provider_used: Optional[str] = None
 
+        # Tier 1: Primary dense provider (Gemini)
         if self.embeddings is not None:
             try:
                 if precomputed_query_vec is not None:
@@ -509,11 +728,46 @@ class HybridRetriever:
                 dense_order = [int(i) for i in np.argsort(d_scores)[::-1][:pool]]
                 dense_rank_map = {idx: r for r, idx in enumerate(dense_order, start=1)}
                 mode = "hybrid"
+                provider_used = getattr(self.embedding_client, "provider_name", "gemini")
             except Exception as exc:
-                fallback_reason = f"{type(exc).__name__}: {exc}"
-                log.warning(f"Dense retrieval failed ({fallback_reason}); using BM25 lexical fallback.")
+                fallback_reason = f"primary:{type(exc).__name__}: {exc}"
+                log.warning(f"Primary dense retrieval failed ({fallback_reason}).")
 
-        if mode == "hybrid":
+        # Tier 2..N: Ordered fallback dense embedding slots (e.g., Cohere pro -> Cohere fast -> Jina)
+        if mode != "hybrid" and precomputed_query_vec is None:
+            for slot in self.fallback_slots:
+                if not slot.client.configured:
+                    continue
+                try:
+                    b_vec = _l2_normalize_rows(np.asarray(slot.client.embed_query(query), dtype=np.float32))
+                    if b_vec.ndim != 1 or b_vec.shape[0] != slot.embeddings.shape[1]:
+                        raise ValueError(
+                            f"Slot '{slot.provider}' query dim mismatch: {b_vec.shape} vs ({slot.embeddings.shape[1]},)"
+                        )
+                    b_scores = slot.embeddings @ b_vec
+                    dense_order = [int(i) for i in np.argsort(b_scores)[::-1][:pool]]
+                    dense_rank_map = {idx: r for r, idx in enumerate(dense_order, start=1)}
+                    mode = f"hybrid_{slot.provider}"
+                    provider_used = slot.provider
+                    log.warning(
+                        f"Served dense retrieval via fallback slot '{slot.provider}' ({slot.model}) after prior failure."
+                    )
+                    break
+                except Exception as exc:
+                    slot_err = f"{slot.provider}:{type(exc).__name__}: {exc}"
+                    fallback_reason = f"{fallback_reason} | {slot_err}" if fallback_reason else slot_err
+                    log.warning(f"Fallback dense slot failed ({slot_err}).")
+
+        # Strict prod guard: refuse degraded BM25-only diagnosis when all 3 dense models fail!
+        if not mode.startswith("hybrid"):
+            if self.strict_dense:
+                raise RuntimeError(
+                    "Server overloaded — all embedding models are currently unavailable. "
+                    f"Please try again after some time. (details: {fallback_reason})"
+                )
+            log.warning(f"All dense providers unavailable ({fallback_reason}); using LOUD BM25 lexical fallback.")
+
+        if mode.startswith("hybrid"):
             fused = reciprocal_rank_fusion(
                 [(bm25_order, self.sparse_weight), (dense_order, self.dense_weight)],
                 rrf_k=self.rrf_k,
@@ -532,7 +786,12 @@ class HybridRetriever:
             }
             for idx, score in fused
         ]
-        return results, {"mode": mode, "fallback_reason": fallback_reason, "hits": details}
+        return results, {
+            "mode": mode,
+            "provider_used": provider_used or "bm25",
+            "fallback_reason": fallback_reason,
+            "hits": details,
+        }
 
     def search(self, query: str, top_k: int = 5) -> List[Tuple[Dict[str, Any], float]]:
         results, _ = self.search_with_diagnostics(query, top_k=top_k)
@@ -561,12 +820,28 @@ class HybridRetriever:
             }
             _atomic_write_text(out / "embeddings_meta.json", json.dumps(meta, indent=2))
 
+        backup_dim = int(self.backup_embeddings.shape[1]) if self.backup_embeddings is not None else 0
+        if self.backup_embeddings is not None and self.backup_model:
+            _atomic_save_npy(out / f"embeddings_{self.backup_provider}.npy", self.backup_embeddings)
+            bmeta = {
+                "provider": self.backup_provider,
+                "model": self.backup_model,
+                "dim": backup_dim,
+                "n_diseases": len(self.diseases),
+                "normalized": True,
+                "hashes": self.content_hashes or [_content_hash(d) for d in self.diseases],
+            }
+            _atomic_write_text(out / f"embeddings_{self.backup_provider}_meta.json", json.dumps(bmeta, indent=2))
+
         cfg = {
             "index_type": "hybrid_bm25_rrf" if self.embeddings is not None else "okapi_bm25",
             "n_diseases": len(self.diseases),
             "vocab_size": len(self.bm25.idf),
             "embedding_model": self.embedding_model if self.embeddings is not None else None,
             "embedding_dim": dim,
+            "backup_provider": self.backup_provider if self.backup_embeddings is not None else None,
+            "backup_model": self.backup_model if self.backup_embeddings is not None else None,
+            "backup_dim": backup_dim,
             "rrf_k": self.rrf_k,
         }
         _atomic_write_text(out / "index_config.json", json.dumps(cfg, indent=2))
@@ -576,14 +851,18 @@ class HybridRetriever:
     def load(
         cls,
         index_dir: str,
-        embedding_client: Optional[GeminiEmbeddingClient] = None,
+        embedding_client: Optional[EmbeddingClient] = None,
         expected_model: Optional[str] = None,
+        backup_embedding_client: Optional[EmbeddingClient] = None,
+        backup_provider: str = "cohere",
+        expected_backup_model: Optional[str] = None,
+        strict_dense: bool = False,
         rrf_k: int = 60,
         sparse_weight: float = 1.0,
         dense_weight: float = 1.0,
         pool_size: int = 20,
     ) -> "HybridRetriever":
-        """Load BM25 + optional dense embeddings with fail-fast integrity checks."""
+        """Load BM25 + primary (Gemini) + optional backup (Cohere) embeddings with fail-fast checks."""
         path = Path(index_dir)
         bm25 = BM25Retriever.load(str(path))
 
@@ -616,11 +895,39 @@ class HybridRetriever:
         else:
             log.warning("embeddings.npy not found; HybridRetriever loaded in BM25 lexical-only mode.")
 
+        # Optional independent cloud backup matrix (e.g., embeddings_cohere.npy)
+        backup_embeddings: Optional[np.ndarray] = None
+        backup_model_name: Optional[str] = None
+        b_emb_path = path / f"embeddings_{backup_provider}.npy"
+        b_meta_path = path / f"embeddings_{backup_provider}_meta.json"
+        if b_emb_path.exists() and b_meta_path.exists():
+            bmeta = json.loads(b_meta_path.read_text(encoding="utf-8"))
+            backup_model_name = bmeta["model"]
+            if expected_backup_model and backup_model_name != expected_backup_model:
+                raise ValueError(
+                    f"Backup embedding model mismatch: index built with '{backup_model_name}', expected '{expected_backup_model}'."
+                )
+            barr = np.load(str(b_emb_path))
+            if barr.ndim != 2 or barr.shape[0] != len(bm25.diseases) or barr.shape[1] != int(bmeta["dim"]):
+                raise ValueError(
+                    f"Backup embedding integrity failure: shape={barr.shape}, "
+                    f"expected=({len(bm25.diseases)}, {bmeta['dim']})"
+                )
+            backup_embeddings = barr
+            log.info(
+                f"Backup dense index loaded | provider={backup_provider} | model={backup_model_name} | dim={barr.shape[1]}"
+            )
+
         return cls(
             bm25=bm25,
             embeddings=embeddings,
             embedding_client=embedding_client,
             embedding_model=model_name,
+            backup_embeddings=backup_embeddings,
+            backup_embedding_client=backup_embedding_client,
+            backup_model=backup_model_name,
+            backup_provider=backup_provider,
+            strict_dense=strict_dense,
             rrf_k=rrf_k,
             sparse_weight=sparse_weight,
             dense_weight=dense_weight,

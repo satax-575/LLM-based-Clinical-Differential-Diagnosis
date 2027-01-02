@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     icd10_require_codebook: bool = False  # Set true in ENV=prod to forbid syntax-only fallback
     retrieval_mode: Literal["tfidf", "bm25", "hybrid"] = "tfidf"
     embedding_model: str = "models/gemini-embedding-001"
+    cohere_api_key: str = ""
+    cohere_embed_model: str = "embed-v5.0-pro"
+    cohere_fallback_embed_model: str = "embed-v5.0-fast"
+    hybrid_strict: bool = True  # True -> return HTTP 503 overload message if all 3 dense models fail
     rrf_k: int = Field(default=60, ge=1, le=500)
     hybrid_sparse_weight: float = Field(default=1.0, ge=0.0, le=10.0)
     hybrid_dense_weight: float = Field(default=1.0, ge=0.0, le=10.0)
@@ -109,6 +113,7 @@ class Settings(BaseSettings):
     @field_validator(
         "groq_api_key",
         "gemini_api_key",
+        "cohere_api_key",
         "openrouter_api_key",
         "llm_api_key",
         "api_key",
@@ -126,6 +131,7 @@ class Settings(BaseSettings):
             "your_secret_api_key_here",
             "gsk_your_groq_key_here",
             "your_gemini_api_key_here",
+            "your_cohere_api_key_here",
             "sk-or-v1-your_openrouter_key_here",
             "hf_your_token_here",
         ):

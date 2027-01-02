@@ -35,6 +35,8 @@ class DiagnosisItem(BaseModel):
     rank: int
     diagnosis: str
     icd10: Optional[str] = None
+    icd10_status: Optional[str] = None
+    icd10_official_desc: Optional[str] = None
     likelihood: str = "unknown"
     supporting_features: List[str] = Field(default_factory=list)
     against_features: List[str] = Field(default_factory=list)
@@ -101,6 +103,8 @@ class DiagnosisResponse(BaseModel):
     raw_response: Optional[str] = None
     provider: str = "unknown"
     model_id: str = "unknown"
+    retrieval_mode: str = "none"
+    retrieval_fallback_reason: Optional[str] = None
     disclaimer: str = CDS_DISCLAIMER_TEXT
 
 

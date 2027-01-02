@@ -53,6 +53,12 @@ if PROMETHEUS_AVAILABLE:
         ["from_provider", "to_provider", "reason"],
     )
 
+    RETRIEVAL_FALLBACKS_TOTAL = Counter(
+        "clinical_retrieval_fallbacks_total",
+        "Total RAG retrieval failovers or degradations",
+        ["from_mode", "to_mode", "reason"],
+    )
+
     # ── Histogram Metrics ────────────────────────────────────────────────────
     DIAGNOSIS_LATENCY_SECONDS = Histogram(
         "clinical_diagnosis_latency_seconds",
@@ -132,6 +138,19 @@ def record_llm_failover(from_provider: str, to_provider: str, reason: str):
                 from_provider=from_provider,
                 to_provider=to_provider,
                 reason=reason,
+            ).inc()
+        except Exception:
+            pass
+
+
+def record_retrieval_fallback(from_mode: str, to_mode: str, reason: str):
+    """Record a RAG retrieval failover (e.g., hybrid -> hybrid_cohere or lexical_fallback)."""
+    if PROMETHEUS_AVAILABLE:
+        try:
+            RETRIEVAL_FALLBACKS_TOTAL.labels(
+                from_mode=from_mode,
+                to_mode=to_mode,
+                reason=reason[:64],
             ).inc()
         except Exception:
             pass

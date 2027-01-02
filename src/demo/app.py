@@ -234,14 +234,23 @@ def run_single_diagnosis(
     # 2. Format RAG Context HTML
     rag_html = format_rag_html(data.get("retrieved_diseases", []))
 
-    # 3. Format Diagnoses Dataframe
+    # 3. Format Diagnoses Dataframe (with explicit FY2027 ICD-10-CM status badge!)
+    status_badge = {
+        "verified": "✅ FY2027 Verified",
+        "invalid_code": "⚠️ Non-billable / Invalid",
+        "invalid_syntax": "⚠️ Bad Syntax",
+        "who_icd10": "🌍 WHO-ICD-10",
+        "syntax_only": "ℹ️ Syntax Only",
+    }
     dx_list = data.get("differential_diagnoses", [])
     df_rows = []
     for dx in dx_list:
+        st = dx.get("icd10_status") or ""
         df_rows.append({
             "Rank": dx.get("rank"),
             "Diagnosis": dx.get("diagnosis"),
             "ICD-10": dx.get("icd10") or "—",
+            "ICD-10 Check": status_badge.get(st, "—"),
             "Likelihood": dx.get("likelihood", "").upper(),
             "Supporting Features": ", ".join(dx.get("supporting_features", [])),
             "Against Features": ", ".join(dx.get("against_features", [])) or "—",
@@ -249,14 +258,22 @@ def run_single_diagnosis(
         })
     dx_df = pd.DataFrame(df_rows)
 
-    # 4. Format Reasoning Markdown
-    reasoning_md = f"### Reasoning Summary\n{data.get('reasoning_summary', 'N/A')}\n\n"
+    # 4. Format Reasoning Markdown (+ loud banner if retrieval degraded!)
+    rmode = data.get("retrieval_mode", "none")
+    banner = ""
+    if rmode.startswith("hybrid_") or rmode in ("lexical_fallback", "error_skipped"):
+        safe_reason = html.escape(str(data.get("retrieval_fallback_reason") or "primary embedding unavailable"))
+        banner = f"> **⚠️ Retrieval Failover Active:** `{rmode}` ({safe_reason})\n\n"
+    reasoning_md = f"{banner}### Reasoning Summary\n{data.get('reasoning_summary', 'N/A')}\n\n"
     if data.get("reasoning_steps"):
         reasoning_md += "### Step-by-Step Clinical Reasoning\n"
         for i, step in enumerate(data["reasoning_steps"], 1):
             reasoning_md += f"**Step {i}:**\n{step}\n\n"
 
-    timing_str = f"⏱ Generation Time: {elapsed:.2f}s | Mode: {data.get('mode', mode).upper()} | RAG: {data.get('use_rag')}"
+    timing_str = (
+        f"⏱ Time: {elapsed:.2f}s | Mode: {data.get('mode', mode).upper()} | "
+        f"Retrieval: `{rmode}` | Provider: `{data.get('provider', 'unknown')}`"
+    )
 
     return entities_html, rag_html, dx_df, reasoning_md, timing_str
 
