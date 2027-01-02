@@ -35,7 +35,9 @@ models/
 *.safetensors
 *.gguf
 
-# ── Knowledge base index (built in <1s from JSONL) ───────────────────────────
+# ── Knowledge base index & external raw dumps (git-clean) ───────────────────
+data/external/
+data/knowledge_base/kb_index_merged/
 data/knowledge_base/kb_index/tfidf_matrix.npz
 data/knowledge_base/kb_index/vectorizer.json
 data/knowledge_base/kb_index/bm25_index.json

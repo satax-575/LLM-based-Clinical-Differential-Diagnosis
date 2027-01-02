@@ -112,20 +112,22 @@ def main() -> None:
             api_key=settings.gemini_api_key,
             model=emb_model,
         )
-        # Load existing SHA-256 cached embeddings if present
+        # Load existing SHA-256 cached embeddings (falls back to default kb_index cache to save quota)
         existing_emb = None
         existing_hashes = None
         existing_model = None
-        emb_path = output_dir / "embeddings.npy"
-        meta_path = output_dir / "embeddings_meta.json"
-        if emb_path.exists() and meta_path.exists():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                existing_emb = np.load(str(emb_path))
-                existing_hashes = meta.get("hashes")
-                existing_model = meta.get("model")
-            except Exception as exc:
-                print(f"[WARN] Could not reuse embedding cache ({exc}); recomputing.")
+        for cache_dir in (output_dir, Path(settings.kb_index_dir)):
+            emb_path = cache_dir / "embeddings.npy"
+            meta_path = cache_dir / "embeddings_meta.json"
+            if emb_path.exists() and meta_path.exists():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    existing_emb = np.load(str(emb_path))
+                    existing_hashes = meta.get("hashes")
+                    existing_model = meta.get("model")
+                    break
+                except Exception as exc:
+                    print(f"[WARN] Could not reuse embedding cache from {cache_dir} ({exc}); recomputing.")
 
         hybrid = HybridRetriever.build_index(
             diseases=diseases,

@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -263,7 +264,9 @@ class GeminiEmbeddingClient:
     def embed_documents(
         self,
         texts: List[str],
-        batch_size: int = 25,
+        batch_size: int = 20,
+        max_retries: int = 5,
+        inter_batch_delay_s: float = 0.8,
     ) -> np.ndarray:
         if not self.configured:
             raise RuntimeError("GEMINI_API_KEY is not configured for dense embeddings.")
@@ -285,9 +288,20 @@ class GeminiEmbeddingClient:
                     }
                     for t in chunk
                 ]
-                resp = client.post(url, json={"requests": requests_payload}, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
+                data = None
+                for attempt in range(max_retries + 1):
+                    resp = client.post(url, json={"requests": requests_payload}, headers=headers)
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                        ra = resp.headers.get("Retry-After")
+                        wait_s = min(float(ra), 30.0) if (ra and ra.replace(".", "", 1).isdigit()) else min(2.0 * (2 ** attempt), 30.0)
+                        log.warning(f"Embedding batch HTTP {resp.status_code} (attempt {attempt + 1}); waiting {wait_s:.1f}s...")
+                        time.sleep(wait_s)
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
+
+                assert data is not None
                 embeddings = data.get("embeddings") or []
                 if len(embeddings) != len(chunk):
                     raise RuntimeError(
@@ -295,6 +309,8 @@ class GeminiEmbeddingClient:
                     )
                 for emb in embeddings:
                     all_vecs.append(emb["values"])
+                if start + batch_size < len(texts) and inter_batch_delay_s > 0:
+                    time.sleep(inter_batch_delay_s)
 
         return _l2_normalize_rows(np.asarray(all_vecs, dtype=np.float32))
 

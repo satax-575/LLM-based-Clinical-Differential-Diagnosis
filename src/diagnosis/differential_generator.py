@@ -24,6 +24,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from src.diagnosis.cot_reasoner import CoTReasoner
 from src.diagnosis.direct_reasoner import DirectReasoner
 from src.llm.client import CloudLLMClient
+from src.utils.icd10_validator import ICD10Validator
 from src.utils.logger import get_logger, log_step
 
 log = get_logger("diagnosis.differential_generator")
@@ -83,6 +84,7 @@ class DifferentialDiagnosisGenerator:
             if mode == "cot"
             else DirectReasoner(top_k_diagnoses=top_k_diagnoses)
         )
+        self.icd10_validator = ICD10Validator.from_cache_or_cdc()
         log.info(
             f"DifferentialDiagnosisGenerator ready | provider={self.provider} | "
             f"model={self.model_id} | mode={self.mode}"
@@ -234,6 +236,13 @@ class DifferentialDiagnosisGenerator:
         with log_step("Parsing response"):
             parsed = self.reasoner.parse_response(raw_response)
 
+        diagnoses = parsed["differential_diagnoses"]
+        if diagnoses:
+            diagnoses = self.icd10_validator.annotate_diagnoses(diagnoses)
+            bad_codes = [d.get("icd10") for d in diagnoses if d.get("icd10_status") in ("invalid_code", "invalid_syntax")]
+            if bad_codes:
+                log.warning(f"LLM emitted unverified/invalid ICD-10-CM code(s): {bad_codes}")
+
         actual_provider = self.provider if self.llm_client.mock_mode else self.llm_client.last_provider
         actual_model = self.model_id if self.llm_client.mock_mode else self.llm_client.last_model
 
@@ -241,7 +250,7 @@ class DifferentialDiagnosisGenerator:
             "case_id": case_id or "unknown",
             "mode": self.mode,
             "use_rag": use_rag,
-            "differential_diagnoses": parsed["differential_diagnoses"],
+            "differential_diagnoses": diagnoses,
             "reasoning_steps": parsed.get("reasoning_steps", []),
             "reasoning_summary": parsed.get("reasoning_summary", ""),
             "parse_success": parsed["parse_success"],
