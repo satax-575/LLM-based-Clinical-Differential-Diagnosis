@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     model_config_path: str = "configs/model_config.yaml"
     kb_index_dir: str = "data/knowledge_base/kb_index"
     disease_kb_path: str = "data/knowledge_base/disease_descriptions.jsonl"
+    icd10_codebook_path: str = "data/external/icd10cm_codes.txt"
+    icd10_require_codebook: bool = False  # Set true in ENV=prod to forbid syntax-only fallback
     retrieval_mode: Literal["tfidf", "bm25", "hybrid"] = "tfidf"
     embedding_model: str = "models/gemini-embedding-001"
     rrf_k: int = Field(default=60, ge=1, le=500)
@@ -161,6 +163,14 @@ class Settings(BaseSettings):
                     "ENV=prod requires at least one cloud LLM API key "
                     "(GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, or LLM_API_KEY)."
                 )
+            if self.icd10_require_codebook:
+                from pathlib import Path
+                cb = Path(self.icd10_codebook_path)
+                if not cb.exists():
+                    raise RuntimeError(
+                        f"ENV=prod with ICD10_REQUIRE_CODEBOOK=true requires '{cb}' to exist. "
+                        "Run: python scripts/download_icd10_codebook.py"
+                    )
 
 
 @lru_cache(maxsize=1)

@@ -121,9 +121,36 @@ def main() -> None:
         default="data/knowledge_base/disease_descriptions.jsonl",
         help="Path to disease_descriptions.jsonl",
     )
+    parser.add_argument(
+        "--verify-cdc",
+        action="store_true",
+        help="Strictly verify every US ICD-10-CM code against data/external/icd10cm_codes.txt (no fallback).",
+    )
+    parser.add_argument(
+        "--codebook",
+        default="data/external/icd10cm_codes.txt",
+        help="Path to official CMS/CDC ICD-10-CM codebook file.",
+    )
     args = parser.parse_args()
 
     result = validate_kb_file(Path(args.input))
+    if args.verify_cdc and result["valid"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from src.utils.icd10_validator import ICD10Validator
+        validator = ICD10Validator.from_cdc_file(Path(args.codebook), strict=True, min_codes=50_000)
+        rows = [json.loads(l) for l in Path(args.input).read_text(encoding="utf-8").splitlines() if l.strip()]
+        who_count = 0
+        for line_num, rec in enumerate(rows, 1):
+            if "Orphanet" in str(rec.get("icd10_system", "")):
+                who_count += 1
+                continue
+            v = validator.validate(rec.get("icd10", ""))
+            if v["status"] != "verified":
+                result["errors"].append(
+                    f"Line {line_num} ({rec.get('disease_id')}): ICD-10-CM '{rec.get('icd10')}' NOT in official FY2027 codebook ({v['status']})"
+                )
+        result["valid"] = len(result["errors"]) == 0
+        print(f"CDC FY2027 check: {len(rows) - who_count} US codes checked ({who_count} WHO Orphanet headers skipped)")
     print(f"Records checked : {result['n_records']}")
     print("Categories      :")
     for cat, count in result["categories"].items():

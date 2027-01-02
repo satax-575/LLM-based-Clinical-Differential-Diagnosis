@@ -189,12 +189,19 @@ async def lifespan(app: FastAPI):
         KB_INDEX_SIZE.set(indexer.ntotal)
 
     # 5. Differential Diagnosis Generator (CoT / Direct over CloudLLMClient)
+    from src.utils.icd10_validator import ICD10Validator
+    icd10_validator = ICD10Validator.from_cache_or_cdc(
+        cdc_path=Path(settings.icd10_codebook_path),
+        strict=settings.icd10_require_codebook or settings.env == "prod",
+        min_codes=50_000 if (settings.icd10_require_codebook or settings.env == "prod") else 1,
+    )
     _pipeline_state["generator"] = DifferentialDiagnosisGenerator(
         llm_client=llm_client,
         mode=cfg.pipeline.mode,
         max_new_tokens=settings.llm_max_tokens,
         temperature=settings.llm_temperature,
         top_k_diagnoses=cfg.diagnosis.top_k_diagnoses,
+        icd10_validator=icd10_validator,
     )
     _pipeline_state["model_loaded"] = True
 

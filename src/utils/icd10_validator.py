@@ -60,14 +60,28 @@ class ICD10Validator:
         return len(self.codes) > 0
 
     @classmethod
-    def from_cdc_file(cls, path: Path = DEFAULT_CODEBOOK_PATH) -> "ICD10Validator":
-        """Load official CDC fixed-width file (`CODE   Description`) into memory."""
+    def from_cdc_file(
+        cls,
+        path: Path = DEFAULT_CODEBOOK_PATH,
+        strict: bool = False,
+        min_codes: int = 1,
+    ) -> "ICD10Validator":
+        """Load official CDC/CMS file (`CODE<ws>Description`) into memory.
+
+        When `strict=True`, raises FileNotFoundError/ValueError instead of silently
+        downgrading to syntax-only validation.
+        """
         if not path.exists():
+            if strict:
+                raise FileNotFoundError(
+                    f"Required official ICD-10-CM codebook not found at {path}. "
+                    "Run: python scripts/download_icd10_codebook.py"
+                )
             log.info(f"No local CDC ICD-10-CM file at {path}; using syntax-only mode.")
             return cls(codes={}, source="syntax_only")
 
         codes: Dict[str, str] = {}
-        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        for line in path.read_text(encoding="utf-8", errors="strict").splitlines():
             stripped = line.strip()
             if not stripped:
                 continue
@@ -76,6 +90,11 @@ class ICD10Validator:
                 code = normalize_icd10(parts[0])
                 if ICD10_CM_REGEX.match(code):
                     codes[code] = parts[1].strip()
+        if len(codes) < min_codes:
+            raise ValueError(
+                f"Official ICD-10-CM codebook at {path} has only {len(codes):,} valid codes "
+                f"(expected >= {min_codes:,})."
+            )
         log.info(f"Loaded {len(codes):,} official ICD-10-CM codes from {path}")
         return cls(codes=codes, source="cdc_codebook")
 
@@ -84,9 +103,16 @@ class ICD10Validator:
         cls,
         cdc_path: Path = DEFAULT_CODEBOOK_PATH,
         cache_path: Path = DEFAULT_CACHE_PATH,
+        strict: bool = False,
+        min_codes: int = 1,
     ) -> "ICD10Validator":
         if cdc_path.exists():
-            return cls.from_cdc_file(cdc_path)
+            return cls.from_cdc_file(cdc_path, strict=strict, min_codes=min_codes)
+        if strict:
+            raise FileNotFoundError(
+                f"Required official ICD-10-CM codebook not found at {cdc_path} (strict mode forbids cache/syntax fallback). "
+                "Run: python scripts/download_icd10_codebook.py"
+            )
         if cache_path.exists():
             try:
                 data = json.loads(cache_path.read_text(encoding="utf-8"))

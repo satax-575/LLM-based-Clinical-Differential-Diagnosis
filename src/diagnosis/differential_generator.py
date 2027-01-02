@@ -67,6 +67,7 @@ class DifferentialDiagnosisGenerator:
         max_new_tokens: int = 1200,
         temperature: float = 0.1,
         top_k_diagnoses: int = 10,
+        icd10_validator: Optional[ICD10Validator] = None,
     ):
         if mode not in ("cot", "direct"):
             raise ValueError(f"Invalid mode: {mode}. Choose 'cot' or 'direct'.")
@@ -84,7 +85,9 @@ class DifferentialDiagnosisGenerator:
             if mode == "cot"
             else DirectReasoner(top_k_diagnoses=top_k_diagnoses)
         )
-        self.icd10_validator = ICD10Validator.from_cache_or_cdc()
+        self.icd10_validator = (
+            icd10_validator if icd10_validator is not None else ICD10Validator.from_cache_or_cdc()
+        )
         log.info(
             f"DifferentialDiagnosisGenerator ready | provider={self.provider} | "
             f"model={self.model_id} | mode={self.mode}"
